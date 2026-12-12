@@ -281,6 +281,13 @@ class YouTubeProviderTest(unittest.TestCase):
         with self.assertRaises(research.ResearchError):
             provider.observe("sleep ambience")
 
+    def test_proxy_sentinel_omits_the_key_param(self):
+        proxied = research.YouTubeProvider(api_key="proxy")
+        self.assertTrue(proxied.configured())
+        self.assertNotIn("key", proxied._query({"q": "x"}))
+        own = research.YouTubeProvider(api_key="abc")
+        self.assertEqual(own._query({"q": "x"})["key"], "abc")
+
     def test_observations_carry_structure_never_titles(self):
         yt = FakeYouTube({
             "search": {"items": [{"id": {"videoId": "abcdefghijk"}}]},
