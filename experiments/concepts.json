@@ -449,10 +449,10 @@
     {
       "id": "story-sleepy-history-adult",
       "niche": "bedtime_stories",
-      "working_title_pattern": "The History of the Suez Canal | Boring Story for Sleep | 60 Minutes",
+      "working_title_pattern": "The History of the Suez Canal | Boring Story for Sleep | 2 Hours",
       "target_audience": "Adults 25-55 who sleep to podcasts/documentaries",
-      "content_format": "Deliberately monotone narration of dry factual material, 60 min",
-      "video_length_minutes": 60,
+      "content_format": "Deliberately monotone narration of dry factual material, 2 hours",
+      "video_length_minutes": 120,
       "visual_concept": "Dim archival-style stills, very slow fades - visuals deliberately uninteresting.",
       "audio_concept": "Flat, even TTS narration. Monotony is the feature, which lowers the TTS quality bar substantially.",
       "publishing_format": "Long-form series",
