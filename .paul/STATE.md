@@ -22,6 +22,8 @@ Validated here: a real `melt` 7.22 + frei0r export of a mixed production
 QC PASS, licence trail present in the handoff and archive; the previously
 failing Kdenlive tests pass. Code graph refreshed (`graphify update .`).
 
+YouTube Data API key validated live (saved as a proxy-injected secret for www.googleapis.com; set YOUTUBE_API_KEY=proxy so YouTubeProvider omits the key= param).
+
 NOT validated: no Pexels/Pixabay/Unsplash key exists and the environment
 network policy denies api.pexels.com, pixabay.com and api.unsplash.com (403 on
 CONNECT), so no real provider search ran; the GTX 1060 PC is not connected and

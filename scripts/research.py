@@ -286,9 +286,20 @@ class YouTubeProvider(ResearchProvider):
     api_root = "https://www.googleapis.com/youtube/v3"
     timeout_seconds = 20
 
+    # YOUTUBE_API_KEY=proxy means "the network proxy injects the key as a
+    # header", so no key goes on the URL (a placeholder there would be
+    # rejected by Google in place of the injected one).
+    proxy_sentinel = "proxy"
+
     def __init__(self, api_key=None):
         self.api_key = api_key if api_key is not None else os.environ.get(
             "YOUTUBE_API_KEY", "").strip()
+
+    def _query(self, params):
+        params = dict(params)
+        if self.api_key != self.proxy_sentinel:
+            params["key"] = self.api_key
+        return params
 
     def configured(self):
         return bool(self.api_key)
@@ -296,6 +307,8 @@ class YouTubeProvider(ResearchProvider):
     def detail(self):
         if not self.api_key:
             return "YOUTUBE_API_KEY unset; live format research unavailable"
+        if self.api_key == self.proxy_sentinel:
+            return "configured (key injected by the network proxy)"
         return "configured"
 
     def _get(self, endpoint, params):
@@ -303,7 +316,7 @@ class YouTubeProvider(ResearchProvider):
         import urllib.error
         import urllib.parse
         import urllib.request
-        query = urllib.parse.urlencode(dict(params, key=self.api_key))
+        query = urllib.parse.urlencode(self._query(params))
         url = f"{self.api_root}/{endpoint}?{query}"
         try:
             with urllib.request.urlopen(url, timeout=self.timeout_seconds) as response:
