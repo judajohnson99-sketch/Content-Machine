@@ -21,7 +21,7 @@
       }
     ]
   },
-  "model": "claude-sonnet-5",
+  "model": "claude-sonnet-5-5",
   "permissions": {
     "allow": [
       "Bash(./content-machine test *)",

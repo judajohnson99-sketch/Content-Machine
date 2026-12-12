@@ -24,11 +24,11 @@ under 40 lines, never logs, diffs or test output. Feature handoffs such as
 
 ## Model routing
 
-- Sonnet 5 is the project default (`.claude/settings.json`): coding, tests,
+- Sonnet 5.5 is the project default (`.claude/settings.json`): coding, tests,
   refactors, docs, UI, and routine debugging.
-- `/model claude-fable-5-1` only for architecture decisions, the worker state
-  machine, cross-system reasoning, or a bug two Sonnet attempts did not
-  crack. Switch back when that step ends.
+- `/model claude-opus-5-5` only for architecture decisions, larger design
+  tasks, the worker state machine, cross-system reasoning, or a bug two
+  Sonnet attempts did not crack. Switch back when that step ends.
 - `ANTHROPIC_MODEL` in the environment overrides both settings files. Keep it
   unset when working here.
 
@@ -54,16 +54,14 @@ under 40 lines, never logs, diffs or test output. Feature handoffs such as
 - While working, run only the suite you touched:
   `python3 -m unittest tests.test_<x>`, `cd webapp && pytest apps/<app>`,
   `cd frontend && npx vitest run <file>`.
-- Once at the end: `./content-machine test 2>&1 | tail -20` (420 tests,
+- Once at the end: `./content-machine test 2>&1 | tail -20` (takes
   ~2 min); add `webapp` pytest and frontend `npx tsc -b` + `npx vitest run`
   only if you touched those trees. Never repeat a pass that no later change
   could have invalidated.
 - Graphify refresh is milestone-based, not per edit. When a feature lands or
   a module's structure changes: `graphify update .` (AST-only, free); if
   vault notes changed: `./content-machine knowledge refresh`. If `update`
-  strands community labels, `graphify label . --backend=claude-cli`. The
-  CLI-owned `## graphify` section below says "after modifying code"; this
-  rule supersedes it.
+  strands community labels, `graphify label . --backend=claude-cli`.
 - Git hygiene once, at the end: `git status --short` and `git diff --stat`.
   Commit only when asked.
 
@@ -172,4 +170,4 @@ Rules:
 - For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- Keep the graph current at milestones, not after every edit (see "Testing and hygiene").
