@@ -31,6 +31,8 @@ no worker is enrolled, so 768x432 is unverified on hardware (procedure written
 in WORKER_RUNBOOK.md, not run). The Kdenlive editor itself has not opened the
 project. WORKER_VISION stays unset.
 
+YouTube format research ran live for 'sleepy history documentary' (25 observations, median duration 8836s; profile at research/profiles/sleepy-history-documentary.json). Brief-driven `research.py findings` is blocked: no paid SEARCH_PROVIDER configured, left off on purpose.
+
 Tooling: project skills (shared, web, `cm-*`) are vendored in `.claude/skills/`; see its REGISTRY.md.
 
 Next: allow the three provider hosts in the environment and add the two free
