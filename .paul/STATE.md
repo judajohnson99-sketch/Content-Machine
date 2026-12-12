@@ -23,18 +23,24 @@ QC PASS, licence trail present in the handoff and archive; the previously
 failing Kdenlive tests pass. Code graph refreshed (`graphify update .`).
 
 YouTube Data API key validated live (saved as a proxy-injected secret for www.googleapis.com; set YOUTUBE_API_KEY=proxy so YouTubeProvider omits the key= param).
+Pixabay validated live: PIXABAY_API_KEY is an environment variable on the
+content-machine-cloud environment (the key travels in the URL, so a network
+secret cannot carry it), pixabay.com is allowed, and one image search returned
+HTTP 200 with 3 candidates, status PENDING_OWNER_APPROVAL. That environment's
+setup script is `apt-get update` then `apt-get install -y melt frei0r-plugins`;
+the full suite passes there (1102 tests, 1 skip).
 
-NOT validated: no Pexels/Pixabay/Unsplash key exists and the environment
-network policy denies api.pexels.com, pixabay.com and api.unsplash.com (403 on
-CONNECT), so no real provider search ran; the GTX 1060 PC is not connected and
+NOT validated: no Pexels or Unsplash key exists (Pexels has paused new key
+issuance) and api.pexels.com and api.unsplash.com are not allowed, so no search
+ran against them; the GTX 1060 PC is not connected and
 no worker is enrolled, so 768x432 is unverified on hardware (procedure written
 in WORKER_RUNBOOK.md, not run). The Kdenlive editor itself has not opened the
 project. WORKER_VISION stays unset.
 
 Tooling: project skills (shared, web, `cm-*`) are vendored in `.claude/skills/`; see its REGISTRY.md.
 
-Next: allow the three provider hosts in the environment and add the two free
-keys, then one search each; when the PC is on, run the "Validating 768x432"
+Next: when Pexels reopens key issuance, allow api.pexels.com and add the key
+(Authorization header, no Bearer prefix), then one search; Unsplash is optional; when the PC is on, run the "Validating 768x432"
 section of WORKER_RUNBOOK.md and record peak VRAM and seconds; then vision
 calibration and the creator-workflow next steps (update the PC agent, a working
 search provider, repair job output ownership).
