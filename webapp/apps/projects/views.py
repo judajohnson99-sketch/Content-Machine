@@ -84,7 +84,7 @@ class ProductionFromGoalView(APIView):
         try:
             result = concepts_service.create_from_goal(
                 data["goal"], video_id=data["video_id"], minutes=data["minutes"],
-                excerpt_seconds=data["excerpt_seconds"])
+                excerpt_seconds=data["excerpt_seconds"], compute=data["compute"])
         except concepts_service.ScaffoldError as e:
             if e.code == "exists":
                 return Response({"detail": str(e), "code": e.code},

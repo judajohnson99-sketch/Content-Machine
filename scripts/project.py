@@ -2379,6 +2379,26 @@ VISUALS_WAITING_FOR_PICK = "WAITING_FOR_ASSET_PICK"
 COMPUTE_CLOUD_ONLY = "cloud-only"
 
 
+def set_compute_mode(video_id, mode):
+    """Persist a project's compute mode: ``"cloud-only"`` or None (default).
+
+    The only writer of ``metadata["compute"]``. Setting it changes where
+    future stages may run; it asserts nothing about asset quality, so it can
+    never touch ``production_grade``.
+    """
+    if mode not in (COMPUTE_CLOUD_ONLY, None):
+        raise ValueError(f"unknown compute mode: {mode!r}")
+    with project_lock(video_id):
+        pdir = project_dir(video_id)
+        metadata = json.loads((pdir / "metadata.json").read_text())
+        if mode is None:
+            metadata.pop("compute", None)
+        else:
+            metadata["compute"] = mode
+        save_metadata(pdir, metadata)
+    return mode
+
+
 def cloud_only(metadata=None):
     """True when this production must not depend on the GPU PC or its queue.
 
@@ -3098,6 +3118,7 @@ def project_summary(video_id):
         # Review Center's history; they only leave the active views. Nothing
         # here deletes - permanent deletion is the operator's own act.
         "archived": bool(metadata.get("archived")),
+        "compute": metadata.get("compute") or "default",
         # One servable image so a library of productions can be browsed by
         # eye rather than by id. A thumbnail if the render produced one,
         # else the first scene image, else nothing - no placeholder is

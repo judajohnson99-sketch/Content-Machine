@@ -76,16 +76,20 @@ is stock + owner library + procedural abstract plates only; no hosted image API.
 GPU and worker code is untouched; the VPS does all the work, the phone is a
 control surface.
 
-Done (Phase 1, backend): a project opts in with `metadata["compute"] =
-"cloud-only"` (or CM_COMPUTE_MODE=cloud-only for a deployment). Such a project
-never queues GPU work and never auto-requires depicted imagery. A depicted scene
-nothing local can serve ends as WAITING_FOR_ASSET_PICK (exit 2, NEEDS_ATTENTION),
-not FAILED. Default behaviour is unchanged; full suite passes (1104, 1 skip).
+Done, Phase 1 (backend): `metadata["compute"] = "cloud-only"` (or
+CM_COMPUTE_MODE) means a project never queues GPU work; a depicted scene
+nothing local can serve ends WAITING_FOR_ASSET_PICK (exit 2), not FAILED.
 
-Render finding for the editor: scene specs support duration, motion, transitions
-and image or video clips, but no in-point/out-point trim and no text overlays.
+Done, Phase 2 (first slice): from-goal accepts `compute`; project summaries
+report it; the goal composer has a "Phone mode" toggle that defaults on for
+narrow screens; scene discovery drops the generate/cloud options and refuses a
+generation request in phone mode; PWA manifest and iOS/Android meta tags added.
+Tests: Python 1106 (1 skip), webapp 168, frontend 107, tsc clean.
 
-Not done: nothing exposes the cloud-only setting in the web UI yet, and the
-WAITING_FOR_ASSET_PICK status is not yet surfaced in the frontend. Next: Phase 2
-(phone-first PWA routes: new project with cloud-only on, per-scene asset picker,
-camera-roll upload), then add trim and text overlays to the render spec.
+Not done: the PWA icons are plain placeholder squares; there is no service
+worker (so installable but not offline); camera-roll upload does not exist: the
+library only scans connected folders and ProjectOwnerMediaView only selects
+existing assets, so it needs a new authenticated multipart endpoint with size
+limits and owner-supplied rights recorded; the UI does not yet show a
+per-scene "awaiting your pick" banner. Next: confirm upload, then the picker
+banner, then Phase 3 (trim points and text overlays in the render spec, editor).

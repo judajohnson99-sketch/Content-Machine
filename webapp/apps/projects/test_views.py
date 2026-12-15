@@ -27,7 +27,7 @@ class TestProjectListView:
         fake = [{
             "video_id": "abc", "selected_title": "Title", "concept_id": None,
             "niche": None, "overall_status": "NEEDS_ATTENTION", "created_utc": None,
-            "archived": False, "preview_image": None,
+            "archived": False, "compute": "default", "preview_image": None,
         }]
         with patch("apps.projects.views.projects_service.list_projects", return_value=fake):
             response = client.get("/api/v1/projects/")
@@ -343,7 +343,7 @@ class TestProjectResearchFindingsView:
 SUMMARY = {
     "video_id": "vid", "selected_title": "T", "concept_id": "vid", "niche": "n",
     "overall_status": "DRAFT", "created_utc": None, "archived": False,
-    "preview_image": None,
+    "compute": "default", "preview_image": None,
 }
 
 
@@ -365,6 +365,22 @@ class TestProductionFromGoalView:
         assert response.status_code == 201
         assert response.json()["project"]["video_id"] == "vid"
         assert create.call_args.kwargs["excerpt_seconds"] == 90
+
+    def test_phone_mode_is_passed_through_as_cloud_only(self, client):
+        derived = {"project": SUMMARY, "plan": {}, "brief": {}, "concept_id": "vid"}
+        with patch("apps.projects.views.concepts_service.create_from_goal",
+                   return_value=derived) as create:
+            response = client.post("/api/v1/projects/from-goal/", {
+                "goal": "a 30-minute rainy window study session",
+                "compute": "cloud-only"}, format="json")
+        assert response.status_code == 201
+        assert create.call_args.kwargs["compute"] == "cloud-only"
+
+    def test_an_unknown_compute_mode_is_refused(self, client):
+        response = client.post("/api/v1/projects/from-goal/", {
+            "goal": "a 30-minute rainy window study session", "compute": "gpu-farm"},
+            format="json")
+        assert response.status_code == 400
 
     def test_a_goal_that_is_not_a_sentence_is_refused(self, client):
         response = client.post("/api/v1/projects/from-goal/", {"goal": "sleep"},

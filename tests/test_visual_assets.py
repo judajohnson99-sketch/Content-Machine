@@ -512,6 +512,18 @@ class DeferredGenerationTests(VisualAssetCase):
                          "the other scene's choice is untouched")
         self.assertEqual(self.hub().downloads, [])
 
+    def test_phone_mode_offers_no_generation_and_refuses_to_request_it(self):
+        import project
+        self.scaffold()
+        project.set_compute_mode(self.video_id, project.COMPUTE_CLOUD_ONLY)
+        entry = self.discover("s02", hub=self.hub())
+        self.assertEqual([c for c in entry["candidates"] if c["source"] in ("generated", "cloud")], [])
+        planned = {"candidate_id": "generated:s02:x", "source": "generated",
+                   "generation": {"width": 768, "height": 432, "seed": 1}}
+        with self.assertRaisesRegex(visual_assets.VisualAssetError, "phone mode"):
+            visual_assets._request_generation(self.video_id, "s02", planned, entry,
+                                              "o@example.com", {})
+
     def test_regenerating_a_scene_is_a_different_picture_every_time(self):
         self.scaffold()
         first = storyboard_mod.load(self.video_id)["scenes"][1]["generation"]["seed"]

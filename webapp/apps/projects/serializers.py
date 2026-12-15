@@ -12,6 +12,7 @@ class ProjectSummarySerializer(serializers.Serializer):
     overall_status = serializers.CharField()
     created_utc = serializers.CharField(allow_null=True)
     archived = serializers.BooleanField(default=False)
+    compute = serializers.CharField(default="default", required=False)
     preview_image = serializers.CharField(allow_null=True, required=False)
 
 
@@ -86,6 +87,9 @@ class ProductionGoalSerializer(serializers.Serializer):
     excerpt_seconds = serializers.FloatField(required=False, allow_null=True,
                                              default=None, min_value=5.0,
                                              max_value=600.0)
+    # "cloud-only" is phone mode: nothing is queued for the GPU PC.
+    compute = serializers.ChoiceField(choices=["default", "cloud-only"],
+                                      required=False, default="default")
 
 
 class ProjectDeleteSerializer(serializers.Serializer):

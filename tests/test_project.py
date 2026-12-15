@@ -1686,6 +1686,16 @@ class TestGpuWorkerDeferral(unittest.TestCase):
         self.assertEqual(saved["status"]["visuals"], project.VISUALS_WAITING_FOR_PICK)
         self.assertIsNone(saved.get("provenance", {}).get("images", {}).get("production_grade"))
 
+    def test_set_compute_mode_round_trips_and_reaches_the_summary(self):
+        self.scaffold()
+        self.assertEqual(project.project_summary(self.video_id)["compute"], "default")
+        project.set_compute_mode(self.video_id, project.COMPUTE_CLOUD_ONLY)
+        self.assertEqual(project.project_summary(self.video_id)["compute"], "cloud-only")
+        project.set_compute_mode(self.video_id, None)
+        self.assertEqual(project.project_summary(self.video_id)["compute"], "default")
+        with self.assertRaises(ValueError):
+            project.set_compute_mode(self.video_id, "gpu-farm")
+
     def test_cloud_only_is_off_by_default(self):
         self.assertFalse(project.cloud_only({}))
         self.assertTrue(project.cloud_only({"compute": "cloud-only"}))

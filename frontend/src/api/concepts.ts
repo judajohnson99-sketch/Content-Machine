@@ -49,6 +49,8 @@ export function createFromGoal(body: {
   video_id?: string | null;
   minutes?: number | null;
   excerpt_seconds?: number | null;
+  /** "cloud-only" is phone mode: nothing is queued for the GPU PC. */
+  compute?: "default" | "cloud-only";
 }): Promise<GoalResult> {
   return apiPost<GoalResult>("/projects/from-goal/", body);
 }

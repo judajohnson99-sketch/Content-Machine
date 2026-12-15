@@ -10,6 +10,8 @@ export interface ProjectSummary {
   overall_status: string;
   created_utc: string | null;
   archived?: boolean;
+  /** "cloud-only" when the project never uses the GPU PC (phone mode). */
+  compute?: string;
   /** A project-relative still (thumbnail, scene image or staged media), or
    *  null when the production has produced no picture yet. */
   preview_image?: string | null;

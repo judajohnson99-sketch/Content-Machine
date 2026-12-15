@@ -23,12 +23,20 @@ const EXAMPLES = [
 // research brief every production carries, then - unless they say otherwise -
 // starts the run. Nothing here interprets the goal: that is scripts/goal.py,
 // and what it understood is shown back before the run starts.
+// Phone mode defaults on for a narrow screen, where the GPU PC is the thing
+// least likely to be at hand. It is only a default: the owner can flip it.
+function prefersPhoneMode(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(max-width: 700px)").matches;
+}
+
 export function GoalComposer() {
   const navigate = useNavigate();
   const [goal, setGoal] = useState("");
   const [minutes, setMinutes] = useState("");
   const [preview, setPreview] = useState(true);
   const [startNow, setStartNow] = useState(true);
+  const [phoneMode, setPhoneMode] = useState(prefersPhoneMode);
   const [error, setError] = useState<string | null>(null);
   const [derived, setDerived] = useState<GoalResult | null>(null);
 
@@ -42,6 +50,7 @@ export function GoalComposer() {
         goal: goal.trim(),
         minutes: minutes.trim() ? Number(minutes) : null,
         excerpt_seconds: preview ? EXCERPT_SECONDS : null,
+        compute: phoneMode ? "cloud-only" : "default",
       });
       setDerived(result);
       if (startNow) {
@@ -111,6 +120,22 @@ export function GoalComposer() {
               <span className={styles.toggleSub}>
                 Same research, same direction, same edit - short enough to judge
                 before committing to the full length.
+              </span>
+            </span>
+          </label>
+
+          <label className={`${styles.toggle} ${phoneMode ? styles.toggleOn : ""}`}>
+            <input
+              type="checkbox"
+              checked={phoneMode}
+              onChange={(e) => setPhoneMode(e.target.checked)}
+            />
+            <span>
+              <span className={styles.toggleTitle}>Phone mode (no GPU PC)</span>
+              <span className={styles.toggleSub}>
+                Research, stock and library assets and the edit all run on the
+                server. Scenes that need a real picture wait for you to choose
+                one instead of waiting for the PC.
               </span>
             </span>
           </label>
