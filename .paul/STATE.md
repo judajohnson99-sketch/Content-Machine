@@ -70,10 +70,22 @@ and are not restated here.
 
 ## Session Continuity
 
-Latest request: design a separate "mobile mode" so research, asset discovery
-and editing work from a phone or tablet with the GPU PC off. Decision made with
-the owner: no-GPU image sourcing is stock + owner library + procedural abstract
-plates only; no hosted image API for now. All GPU and worker code stays
-untouched. Everything runs on the VPS; the phone is a control surface only.
-No code written yet. Next: Phase 1 below, then confirm the plan with the owner
-before building the mobile editor.
+Latest request: "mobile mode" so research, asset discovery and editing work from
+a phone or tablet with the GPU PC off. Decision with the owner: no-GPU imagery
+is stock + owner library + procedural abstract plates only; no hosted image API.
+GPU and worker code is untouched; the VPS does all the work, the phone is a
+control surface.
+
+Done (Phase 1, backend): a project opts in with `metadata["compute"] =
+"cloud-only"` (or CM_COMPUTE_MODE=cloud-only for a deployment). Such a project
+never queues GPU work and never auto-requires depicted imagery. A depicted scene
+nothing local can serve ends as WAITING_FOR_ASSET_PICK (exit 2, NEEDS_ATTENTION),
+not FAILED. Default behaviour is unchanged; full suite passes (1104, 1 skip).
+
+Render finding for the editor: scene specs support duration, motion, transitions
+and image or video clips, but no in-point/out-point trim and no text overlays.
+
+Not done: nothing exposes the cloud-only setting in the web UI yet, and the
+WAITING_FOR_ASSET_PICK status is not yet surfaced in the frontend. Next: Phase 2
+(phone-first PWA routes: new project with cloud-only on, per-scene asset picker,
+camera-roll upload), then add trim and text overlays to the render spec.

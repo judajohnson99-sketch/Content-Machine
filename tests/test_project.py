@@ -1672,6 +1672,24 @@ class TestGpuWorkerDeferral(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertEqual(self.worker.load_jobs(), [])
 
+    def test_cloud_only_never_queues_gpu_work_and_waits_for_a_pick(self):
+        meta = self.scaffold()
+        meta["compute"] = project.COMPUTE_CLOUD_ONLY
+        (self.pdir / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
+        self.worker.enroll("home-gpu-01", ("comfyui",))   # a worker exists...
+        result = project.run_visuals(self.video_id)       # ...and is still not used
+        self.assertFalse(result.ok)
+        self.assertEqual(result.exit_code, EXIT_NEEDS_ATTENTION, result.message)
+        self.assertTrue(result.data["waiting_for_pick"])
+        self.assertEqual(self.worker.load_jobs(), [])
+        saved = json.loads((self.pdir / "metadata.json").read_text())
+        self.assertEqual(saved["status"]["visuals"], project.VISUALS_WAITING_FOR_PICK)
+        self.assertIsNone(saved.get("provenance", {}).get("images", {}).get("production_grade"))
+
+    def test_cloud_only_is_off_by_default(self):
+        self.assertFalse(project.cloud_only({}))
+        self.assertTrue(project.cloud_only({"compute": "cloud-only"}))
+
     def test_visuals_queue_for_the_gpu_worker_and_resume_once_it_lands(self):
         self.scaffold()
         self.worker.enroll("home-gpu-01", ("comfyui",))

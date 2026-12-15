@@ -1753,7 +1753,8 @@ def run_visuals(video_id, prompt=None, negative=None, count=None, width=None,
                          attempt.get("detail", ""))
             if require_depicted:
                 queued = _defer_to_gpu_worker(request, pdir / "images", video_id,
-                                              label=prompt[:80])
+                                              label=prompt[:80],
+                                              cloud_only=cloud_only(metadata))
                 blocked = _remote_job_blocked(queued)
                 if queued and not blocked:
                     metadata.setdefault("status", {})["visuals"] = VISUALS_WAITING_FOR_GPU
@@ -1761,6 +1762,15 @@ def run_visuals(video_id, prompt=None, negative=None, count=None, width=None,
                     return _waiting_for_gpu_result([queued], "visuals")
                 if blocked:
                     log.error(blocked)
+            if require_depicted and cloud_only(metadata):
+                metadata.setdefault("status", {})["visuals"] = VISUALS_WAITING_FOR_PICK
+                save_metadata(pdir, metadata)
+                message = ("waiting for an asset pick: this cloud-only production needs "
+                           "depicted imagery that no local provider can make. Choose a "
+                           "library or stock asset, or switch the project off cloud-only.")
+                log.warning(message)
+                return StageResult(False, WAITING_FOR_GPU_EXIT_CODE, message,
+                                   {"waiting_for_pick": True})
             metadata.setdefault("status", {})["visuals"] = "FAILED"
             save_metadata(pdir, metadata)
             log.error("Visual generation failed: %s", e)
@@ -2165,6 +2175,8 @@ def run_scenes(video_id, force=False, depicted=False):
         owner_scenes = _apply_owner_visuals(board["scenes"], owner_assignment)
 
         generated, reused, failed, queued = 0, 0, [], []
+        awaiting_pick = []
+        scenes_cloud_only = cloud_only(metadata)
         providers_used = set()
         any_abstract = False
         if owner_scenes:
@@ -2202,8 +2214,12 @@ def run_scenes(video_id, force=False, depicted=False):
                 if scene_depicted:
                     remote = _defer_to_gpu_worker(
                         request, scene_dir, video_id,
-                        label=f"{scene['scene_id']}: {request.prompt[:60]}")
-                if remote:
+                        label=f"{scene['scene_id']}: {request.prompt[:60]}",
+                        cloud_only=scenes_cloud_only)
+                if scene_depicted and scenes_cloud_only:
+                    scene.setdefault("generation", {})["awaiting_pick"] = True
+                    awaiting_pick.append(scene["scene_id"])
+                elif remote:
                     scene.setdefault("generation", {}).update({
                         "job_id": remote["job_id"], "remote_state": remote["state"]})
                     blocked = _remote_job_blocked(remote)
@@ -2331,6 +2347,17 @@ def run_scenes(video_id, force=False, depicted=False):
             return StageResult(False, 1, "unresolved scenes",
                                 {"generated": generated, "reused": reused,
                                  "failed": len(failed), "queued": len(queued)})
+        if awaiting_pick and not queued:
+            metadata.setdefault("status", {})["scenes"] = VISUALS_WAITING_FOR_PICK
+            save_metadata(pdir, metadata)
+            message = (f"waiting for an asset pick: {len(awaiting_pick)} scene(s) need "
+                       "depicted imagery a cloud-only production cannot generate "
+                       f"({', '.join(awaiting_pick)}). Choose a library or stock asset "
+                       "for each, then re-run Produce.")
+            log.warning(message)
+            return StageResult(False, WAITING_FOR_GPU_EXIT_CODE, message,
+                               {"waiting_for_pick": True, "scenes": awaiting_pick,
+                                "generated": generated, "reused": reused})
         if queued:
             metadata.setdefault("status", {})["scenes"] = VISUALS_WAITING_FOR_GPU
             save_metadata(pdir, metadata)
@@ -2345,10 +2372,27 @@ def run_scenes(video_id, force=False, depicted=False):
 
 
 VISUALS_WAITING_FOR_GPU = "WAITING_FOR_GPU_WORKER"
+# Cloud-only productions (phone / tablet, GPU PC off) never queue GPU work. A
+# depicted scene that no synchronous provider can serve is left for a person to
+# pick from the library or stock; that is waiting on a human, not a failure.
+VISUALS_WAITING_FOR_PICK = "WAITING_FOR_ASSET_PICK"
+COMPUTE_CLOUD_ONLY = "cloud-only"
+
+
+def cloud_only(metadata=None):
+    """True when this production must not depend on the GPU PC or its queue.
+
+    Opt-in per project (``metadata["compute"] == "cloud-only"``) or for a whole
+    deployment (``CM_COMPUTE_MODE=cloud-only``). The default is unchanged, so
+    every existing GPU-backed project behaves exactly as before.
+    """
+    if (metadata or {}).get("compute") == COMPUTE_CLOUD_ONLY:
+        return True
+    return os.environ.get("CM_COMPUTE_MODE", "").strip().lower() == COMPUTE_CLOUD_ONLY
 WAITING_FOR_GPU_EXIT_CODE = 2   # NEEDS_ATTENTION in the web layer, never FAILED
 
 
-def _defer_to_gpu_worker(request, out_dir, video_id, label=None):
+def _defer_to_gpu_worker(request, out_dir, video_id, label=None, cloud_only=False):
     """Queue a depicted-imagery request for the remote GPU, or None.
 
     Only reached once every synchronous provider has declined the request.
@@ -2358,6 +2402,8 @@ def _defer_to_gpu_worker(request, out_dir, video_id, label=None):
     through the ordinary digest seam and reuses it. Nothing is queued when
     no worker was ever enrolled - then the failure stays a failure.
     """
+    if cloud_only:
+        return None   # cloud-only production: the GPU queue is not part of it
     import worker  # local import: worker imports this module's siblings, not vice versa
 
     try:
@@ -3926,7 +3972,7 @@ def run_produce(video_id, concept_id=None, duration=None, production_grade_visua
     require_depicted = source_mode == "generated"
     if source_mode == "automatic":
         import worker
-        require_depicted = worker.remote_capable()
+        require_depicted = worker.remote_capable() and not cloud_only(metadata)
     if use_scenes:
         log.info("=== Stage 4/6: images (storyboard -> one image per scene) ===")
         result = run_storyboard(video_id)
