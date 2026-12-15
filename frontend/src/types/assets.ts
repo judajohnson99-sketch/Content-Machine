@@ -115,6 +115,8 @@ export interface SceneSummary {
   transition: string | null;
   image: string | null;
   job_id: string | null;
+  /** True while a phone-mode scene waits for the owner to choose a picture. */
+  awaiting_pick?: boolean;
 }
 
 export interface StoryboardSummary {

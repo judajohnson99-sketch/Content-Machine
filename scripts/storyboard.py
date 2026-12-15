@@ -617,6 +617,11 @@ def scene_summary(storyboard):
             "transition": (s.get("transition") or {}).get("kind"),
             "image": s.get("image"),
             "job_id": (s.get("generation") or {}).get("job_id"),
+            # Phone mode: this scene needs a picture nothing local can make,
+            # so it waits for a person to choose one. Cleared by the choice
+            # itself (the scene gains an image), never stored as a state.
+            "awaiting_pick": bool((s.get("generation") or {}).get("awaiting_pick"))
+                             and not s.get("image"),
         }
         for s in storyboard.get("scenes", [])
     ]

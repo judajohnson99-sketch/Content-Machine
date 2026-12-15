@@ -93,9 +93,14 @@ so it cannot be used until the owner annotates it. Cap CM_MAX_UPLOAD_MB
 has an "Upload from this device" button. Tests: Python 1109 (1 skip), webapp
 175, frontend 109, tsc clean.
 
+Done, awaiting-pick banner: scene summaries carry `awaiting_pick` (flag set and
+no picture yet); the scene picker lists those scenes and jumps to one. Phase 2
+is complete apart from the gaps below. Tests: Python 1112 (1 skip), webapp 175,
+frontend 111, tsc clean.
+
 Not done: the PWA icons are plain placeholder squares; no service worker (so
-installable but not offline); the UI has no per-scene "awaiting your pick"
-banner; an uploaded asset still needs the owner to open the existing annotate
-form (no guided prompt after upload yet); audio upload is not supported. Next:
-the awaiting-pick banner, then Phase 3 (trim points and text overlays in the
-render spec, then the editor).
+installable but not offline); no guided prompt after an upload (the owner opens
+the existing annotate form); audio upload unsupported. Next: Phase 3. First add
+in/out trim points and text overlays to the scene spec in scripts/render.py
+(validated, with tests and the existing piecewise renderer), then the editor
+API and a touch timeline UI on top.

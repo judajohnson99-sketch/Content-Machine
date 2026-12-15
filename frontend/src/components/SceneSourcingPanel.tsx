@@ -254,6 +254,27 @@ export function SceneSourcingPanel({ videoId, disabled }: Props) {
         </div>
       )}
 
+      {scenes.some((s) => s.awaiting_pick) && (
+        <div className={styles.approval} role="status" aria-label="Scenes waiting for your pick">
+          <h4>
+            {scenes.filter((s) => s.awaiting_pick).length} scene
+            {scenes.filter((s) => s.awaiting_pick).length === 1 ? "" : "s"} waiting for you to choose a picture
+          </h4>
+          <p className={styles.why}>
+            This production is in phone mode, so nothing is being generated. Pick a
+            library or stock image for each, then run Produce again.
+          </p>
+          <div className={styles.actions}>
+            {scenes.filter((s) => s.awaiting_pick).map((s) => (
+              <Button key={s.scene_id} size="sm" variant={s.scene_id === sceneId ? "primary" : "ghost"}
+                      onClick={() => { setSceneId(s.scene_id); setOutcome(null); setAsking(null); }}>
+                {s.scene_id}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {discovery.isLoading && <InlineSpinner label="Loading options…" />}
       {!discovery.isLoading && !searched && (
         <p className={styles.providerNote}>

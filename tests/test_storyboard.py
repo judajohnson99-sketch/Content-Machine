@@ -105,6 +105,22 @@ class BuildStoryboardTest(unittest.TestCase):
         self.assertNotEqual(digest_a, digest_b)
 
 
+class AwaitingPickSummaryTest(unittest.TestCase):
+    def summary(self, scene):
+        return storyboard.scene_summary({"scenes": [{"scene_id": "s01", **scene}]})[0]
+
+    def test_a_flagged_scene_without_a_picture_is_awaiting_a_pick(self):
+        self.assertTrue(self.summary({"image": None,
+                                      "generation": {"awaiting_pick": True}})["awaiting_pick"])
+
+    def test_choosing_a_picture_clears_it_without_touching_the_flag(self):
+        self.assertFalse(self.summary({"image": "images/owner.png",
+                                       "generation": {"awaiting_pick": True}})["awaiting_pick"])
+
+    def test_an_ordinary_scene_is_not_awaiting_anything(self):
+        self.assertFalse(self.summary({"image": None, "generation": {}})["awaiting_pick"])
+
+
 class OneSeedPerPictureTest(unittest.TestCase):
     """Reuse is keyed on the picture asked for, never on the scene index."""
 

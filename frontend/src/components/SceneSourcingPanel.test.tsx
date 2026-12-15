@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithClient } from "../test/renderWithClient";
 import { SceneSourcingPanel } from "./SceneSourcingPanel";
@@ -171,6 +171,29 @@ describe("SceneSourcingPanel", () => {
     renderWithClient(<SceneSourcingPanel videoId="proof" />);
     await userEvent.click(await screen.findByRole("button", { name: "Search stock anyway" }));
     await waitFor(() => expect(search).toHaveBeenCalledWith("proof", "s01", { query: undefined, more: true }));
+  });
+
+  it("lists the scenes waiting for a pick in phone mode and jumps to one", async () => {
+    vi.restoreAllMocks();
+    vi.spyOn(assetsApi, "getAssets").mockResolvedValue({
+      storyboard: { scene_count: 2, timeline_seconds: 8, scenes: [
+        { scene_id: "s01", section: "a", duration_seconds: 4, motion: null, transition: null, image: "images/s01.png", job_id: null },
+        { scene_id: "s02", section: "b", duration_seconds: 4, motion: null, transition: null, image: null, job_id: null, awaiting_pick: true },
+      ] },
+    } as unknown as ProjectAssets);
+    const get = vi.spyOn(visualApi, "getSceneAssets").mockResolvedValue(discovery());
+    renderWithClient(<SceneSourcingPanel videoId="proof" />);
+    const banner = await screen.findByRole("status", { name: "Scenes waiting for your pick" });
+    expect(banner).toHaveTextContent("1 scene waiting for you to choose a picture");
+    await userEvent.click(within(banner).getByRole("button", { name: "s02" }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith("proof", "s02"));
+  });
+
+  it("shows no banner when nothing is waiting", async () => {
+    vi.spyOn(visualApi, "getSceneAssets").mockResolvedValue(discovery());
+    renderWithClient(<SceneSourcingPanel videoId="proof" />);
+    await screen.findByText("Quiet lake at night under stars");
+    expect(screen.queryByRole("status", { name: "Scenes waiting for your pick" })).toBeNull();
   });
 
   it("invites a first search when nothing has been searched", async () => {
