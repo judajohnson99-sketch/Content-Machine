@@ -70,8 +70,8 @@ and are not restated here.
 
 ## Session Continuity
 
-Latest request: post-merge validation. Installed melt and frei0r plugins in
-this container (not repo changes), ran the real Kdenlive export, wrote the
-Windows GPU validation procedure, refreshed the code graph. Provider and GPU
-validation are blocked on network access, keys and the desktop being on. No
-code changed; only WORKER_RUNBOOK.md and this file.
+Latest request (2026-12-15): install three outside skills. ffmpeg-skill was
+vetted and vendored. HyperFrames (9 skills) and effekseer-vfx + vfx-review fail
+the vetting policy (runtime npm pulls, usage beacon, sign-in file read; 250 MB
+setup download) and were installed on explicit owner override; reasons are in
+.claude/skills/REGISTRY.md. None is wired into the pipeline. No code changed.
