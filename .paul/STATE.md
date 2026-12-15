@@ -70,8 +70,10 @@ and are not restated here.
 
 ## Session Continuity
 
-Latest request: post-merge validation. Installed melt and frei0r plugins in
-this container (not repo changes), ran the real Kdenlive export, wrote the
-Windows GPU validation procedure, refreshed the code graph. Provider and GPU
-validation are blocked on network access, keys and the desktop being on. No
-code changed; only WORKER_RUNBOOK.md and this file.
+Latest request: design a separate "mobile mode" so research, asset discovery
+and editing work from a phone or tablet with the GPU PC off. Decision made with
+the owner: no-GPU image sourcing is stock + owner library + procedural abstract
+plates only; no hosted image API for now. All GPU and worker code stays
+untouched. Everything runs on the VPS; the phone is a control surface only.
+No code written yet. Next: Phase 1 below, then confirm the plan with the owner
+before building the mobile editor.
