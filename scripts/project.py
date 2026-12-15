@@ -686,8 +686,12 @@ def storyboard_scene_spec(pdir, raw_spec, board):
 
 
 def storyboard_raw_scenes(board):
-    """The storyboard's scenes as raw render-spec scene objects."""
-    return [
+    """The storyboard's scenes as raw render-spec scene objects.
+
+    The editor's two per-scene additions travel only when set: a footage
+    in-point (``trim_start_seconds``) and a text overlay (``text``).
+    """
+    raw = [
         {
             "scene_id": scene["scene_id"],
             "duration_seconds": scene["duration_seconds"],
@@ -701,6 +705,12 @@ def storyboard_raw_scenes(board):
         }
         for scene in board["scenes"]
     ]
+    for entry, scene in zip(raw, board["scenes"]):
+        if scene.get("trim_start_seconds"):
+            entry["trim_start_seconds"] = scene["trim_start_seconds"]
+        if scene.get("text"):
+            entry["text"] = scene["text"]
+    return raw
 
 
 def build_kdenlive_project(video_id, *, render_output=True):

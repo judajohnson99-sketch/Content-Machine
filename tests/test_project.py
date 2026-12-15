@@ -1696,6 +1696,17 @@ class TestGpuWorkerDeferral(unittest.TestCase):
         with self.assertRaises(ValueError):
             project.set_compute_mode(self.video_id, "gpu-farm")
 
+    def test_editor_fields_reach_the_render_spec_only_when_set(self):
+        board = {"scenes": [
+            {"scene_id": "s01", "duration_seconds": 3, "image": "a.mp4",
+             "trim_start_seconds": 1.5, "text": {"content": "Hello"}},
+            {"scene_id": "s02", "duration_seconds": 3, "image": "b.png"}]}
+        raw = project.storyboard_raw_scenes(board)
+        self.assertEqual(raw[0]["trim_start_seconds"], 1.5)
+        self.assertEqual(raw[0]["text"], {"content": "Hello"})
+        self.assertNotIn("trim_start_seconds", raw[1])
+        self.assertNotIn("text", raw[1])
+
     def test_cloud_only_is_off_by_default(self):
         self.assertFalse(project.cloud_only({}))
         self.assertTrue(project.cloud_only({"compute": "cloud-only"}))

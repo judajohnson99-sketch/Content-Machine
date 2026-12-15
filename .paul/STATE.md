@@ -98,9 +98,19 @@ no picture yet); the scene picker lists those scenes and jumps to one. Phase 2
 is complete apart from the gaps below. Tests: Python 1112 (1 skip), webapp 175,
 frontend 111, tsc clean.
 
-Not done: the PWA icons are plain placeholder squares; no service worker (so
-installable but not offline); no guided prompt after an upload (the owner opens
-the existing annotate form); audio upload unsupported. Next: Phase 3. First add
-in/out trim points and text overlays to the scene spec in scripts/render.py
-(validated, with tests and the existing piecewise renderer), then the editor
-API and a touch timeline UI on top.
+Done, Phase 3a (render spec): a scene may carry `trim_start_seconds` (footage
+in-point; refused on a still) and `text` ({content, position top|center|bottom,
+start_seconds, end_seconds}). Text goes through a file with expansion off, needs
+ffmpeg drawtext plus a font (CM_FONT_FILE or a common system font) and is
+refused up front when either is missing; a scene with text always renders
+piecewise. storyboard_raw_scenes carries both fields to the spec. Also fixed:
+the render.py CLI now calls render() like the pipeline, so footage and long
+plans no longer fail from the CLI. Tests: Python 1119 (1 skip), webapp 175,
+frontend 111.
+
+Not done: the Kdenlive export ignores trim and text; nothing writes trim/text
+onto the storyboard yet (no editor API); PWA icons are placeholders; no service
+worker; no guided prompt after an upload; audio upload unsupported. Next:
+Phase 3b, an editor API (reorder, duration, trim, text, remove a scene, each
+audited, marking render stale) then a touch timeline UI and a low-resolution
+preview render.

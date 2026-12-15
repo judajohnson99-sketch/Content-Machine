@@ -328,5 +328,114 @@ class TestSpecValidation(RenderTestCase):
         self.assertIn("Spec file not found", proc.stderr)
 
 
+class TestEditSpec(RenderTestCase):
+    """The editor's two additions to a scene: a footage in-point and text."""
+
+    def setUp(self):
+        super().setUp()
+        import render as render_mod
+        self.render_mod = render_mod
+        self.clip = self.tmp / "rgb.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "lavfi", "-i", "color=c=red:s=160x90:r=24:d=1",
+             "-f", "lavfi", "-i", "color=c=green:s=160x90:r=24:d=1",
+             "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=24:d=1",
+             "-filter_complex", "[0][1][2]concat=n=3:v=1:a=0[v]", "-map", "[v]",
+             "-pix_fmt", "yuv420p", str(self.clip)], check=True)
+        self.still = sorted(IMAGES.glob("*.png"))[0]
+
+    def scene_spec(self, scenes, duration=1.0):
+        return {"width": 160, "height": 90, "fps": 24, "duration_seconds": duration,
+                "audio": {"file": str(AUDIO)}, "scenes": scenes}
+
+    def frame_rgb(self, video, seconds=0.0):
+        out = self.tmp / "px.bin"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(seconds),
+                        "-i", str(video), "-vf", "scale=1:1", "-frames:v", "1",
+                        "-f", "rawvideo", "-pix_fmt", "rgb24", str(out)], check=True)
+        return list(out.read_bytes())
+
+    def frame_raw(self, video, seconds):
+        out = self.tmp / f"raw{seconds}.bin"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(seconds),
+                        "-i", str(video), "-frames:v", "1", "-f", "rawvideo",
+                        "-pix_fmt", "gray", str(out)], check=True)
+        return list(out.read_bytes())
+
+    def frame_png(self, video, seconds):
+        out = self.tmp / f"f{seconds}.png"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(seconds),
+                        "-i", str(video), "-frames:v", "1", str(out)], check=True)
+        return out.read_bytes()
+
+    def validation_errors(self, scenes):
+        try:
+            self.render_mod.validate_and_normalize(self.scene_spec(scenes), self.tmp)
+        except self.render_mod.SpecValidationError as e:
+            return e.errors
+        return []
+
+    def test_footage_starts_at_its_in_point(self):
+        base = {"scene_id": "s01", "image": str(self.clip), "media_kind": "video",
+                "duration_seconds": 1.0, "transition": {"kind": "cut"}}
+        untrimmed, _ = self.render(self.scene_spec([base]), "a.mp4")
+        trimmed, _ = self.render(self.scene_spec([{**base, "trim_start_seconds": 1.0}]), "b.mp4")
+        red, green = self.frame_rgb(untrimmed), self.frame_rgb(trimmed)
+        self.assertGreater(red[0], 200)
+        self.assertGreater(green[1], 100)
+        self.assertLess(green[0], 50)
+
+    def test_text_is_drawn_only_inside_its_window(self):
+        scene = {"scene_id": "s01", "image": str(self.still), "duration_seconds": 1.0,
+                 "transition": {"kind": "cut"}}
+        plain, _ = self.render(self.scene_spec([scene]), "plain.mp4")
+        texted, _ = self.render(self.scene_spec([{**scene, "text": {
+            "content": "Rain on the glass", "start_seconds": 0.0, "end_seconds": 0.5}}]),
+            "text.mp4")
+        def difference(seconds):
+            a, b = self.frame_raw(plain, seconds), self.frame_raw(texted, seconds)
+            return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+        # Separate encodes differ a little everywhere; drawn text differs a lot.
+        inside, outside = difference(0.2), difference(0.8)
+        self.assertGreater(inside, 1.0, "the text should be visible in its window")
+        self.assertGreater(inside, outside * 4, (inside, outside))
+
+    def test_filter_syntax_in_text_is_shown_not_run(self):
+        scene = {"scene_id": "s01", "image": str(self.still), "duration_seconds": 1.0,
+                 "transition": {"kind": "cut"},
+                 "text": {"content": "50% off: %{pts} 'quoted' \\ back"}}
+        out, _ = self.render(self.scene_spec([scene]), "odd.mp4")
+        self.assertTrue(out.is_file())
+
+    def test_a_trim_on_a_still_is_refused(self):
+        errors = self.validation_errors([{"scene_id": "s01", "image": str(self.still),
+                                          "duration_seconds": 1.0, "trim_start_seconds": 2}])
+        self.assertTrue(any("only applies to footage" in e for e in errors), errors)
+
+    def test_bad_text_is_refused_with_the_scene_named(self):
+        base = {"scene_id": "s01", "image": str(self.still), "duration_seconds": 1.0}
+        cases = {
+            "non-empty": {"content": "  "},
+            "position": {"content": "x", "position": "left"},
+            "runs past": {"content": "x", "end_seconds": 5},
+            "end after": {"content": "x", "start_seconds": 0.8, "end_seconds": 0.5},
+            "characters": {"content": "x" * 300},
+        }
+        for needle, text in cases.items():
+            errors = self.validation_errors([{**base, "text": text}])
+            self.assertTrue(any(needle in e and "s01" in e for e in errors), (needle, errors))
+
+    def test_text_is_refused_when_no_font_can_be_found(self):
+        import os
+        from unittest.mock import patch
+        scene = {"scene_id": "s01", "image": str(self.still), "duration_seconds": 1.0,
+                 "text": {"content": "hello"}}
+        with patch.dict(os.environ, {"CM_FONT_FILE": str(self.tmp / "missing.ttf")}):
+            errors = self.validation_errors([scene])
+        self.assertTrue(any("text overlays cannot be drawn" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

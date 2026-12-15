@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -117,6 +118,89 @@ def load_spec(spec_path):
     return raw
 
 
+TEXT_POSITIONS = ("top", "center", "bottom")
+TEXT_MAX_CHARS = 200
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+    "/Library/Fonts/Arial Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+)
+
+
+def text_overlay_problem():
+    """Why text cannot be drawn on this machine, or None when it can.
+
+    Checked before any render so a scene with text is refused up front rather
+    than silently rendered without it. Needs ffmpeg's drawtext filter and a
+    font file: ``CM_FONT_FILE`` wins, then a few common system fonts.
+    """
+    try:
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"],
+                                 capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"ffmpeg could not be checked for text support: {exc}"
+    if " drawtext " not in filters:
+        return "this ffmpeg has no drawtext filter (it needs libfreetype)"
+    if text_font_file() is None:
+        return "no font file found; set CM_FONT_FILE to a .ttf or .otf file"
+    return None
+
+
+def text_font_file():
+    configured = os.environ.get("CM_FONT_FILE", "").strip()
+    if configured:
+        return configured if Path(configured).is_file() else None
+    for candidate in _FONT_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _normalize_text_overlay(raw, where, duration):
+    """Validate a scene's text overlay. Returns ``(overlay | None, errors)``."""
+    if raw is None:
+        return None, []
+    if not isinstance(raw, dict):
+        return None, [f"{where}: 'text' must be an object"]
+    errors = []
+    content = raw.get("content")
+    if not isinstance(content, str) or not content.strip():
+        errors.append(f"{where}: text 'content' must be a non-empty string")
+        content = ""
+    elif len(content) > TEXT_MAX_CHARS:
+        errors.append(f"{where}: text is {len(content)} characters, over the "
+                      f"{TEXT_MAX_CHARS} limit")
+    position = raw.get("position", "bottom")
+    if position not in TEXT_POSITIONS:
+        errors.append(f"{where}: text 'position' must be one of "
+                      f"{', '.join(TEXT_POSITIONS)}, got {position!r}")
+        position = "bottom"
+
+    def number(key, default):
+        value = raw.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f"{where}: text '{key}' must be a number, got {value!r}")
+            return default
+        return float(value)
+
+    start = number("start_seconds", 0.0)
+    end = number("end_seconds", float(duration) if duration else 0.0)
+    if start < 0:
+        errors.append(f"{where}: text 'start_seconds' must be >= 0")
+    if duration and end > float(duration) + 1e-6:
+        errors.append(f"{where}: text 'end_seconds' ({end}) runs past the "
+                      f"{duration}s scene")
+    if end <= start:
+        errors.append(f"{where}: text must end after it starts "
+                      f"(start {start}, end {end})")
+    return {"content": content.strip(), "position": position,
+            "start_seconds": start, "end_seconds": end}, errors
+
+
 def _normalize_scenes(raw_scenes, base_dir):
     """Validate an explicit scene list. Returns ``(scenes | None, errors)``.
 
@@ -181,8 +265,25 @@ def _normalize_scenes(raw_scenes, base_dir):
                 fit=motion_cfg.get("fit", "cover"),
                 transition=transition_cfg.get("kind", "crossfade")))
 
+        trim_start = raw_scene.get("trim_start_seconds", 0.0)
+        if isinstance(trim_start, bool) or not isinstance(trim_start, (int, float)) \
+                or trim_start < 0:
+            errors.append(f"{where}: 'trim_start_seconds' must be a number >= 0, "
+                          f"got {trim_start!r}")
+            trim_start = 0.0
+        elif trim_start and media_kind != "video":
+            errors.append(f"{where}: 'trim_start_seconds' only applies to footage; "
+                          "a still has nothing to trim")
+        overlay, overlay_errors = _normalize_text_overlay(
+            raw_scene.get("text"), where,
+            duration if isinstance(duration, (int, float)) and not isinstance(duration, bool)
+            else 0.0)
+        errors.extend(overlay_errors)
+
         scenes.append({
             "scene_id": raw_scene.get("scene_id") or f"s{i + 1:02d}",
+            "trim_start_seconds": float(trim_start),
+            "text": overlay,
             "duration_seconds": float(duration) if isinstance(duration, (int, float))
                                 and not isinstance(duration, bool) else 0.0,
             "image_path": image_path,
@@ -192,8 +293,12 @@ def _normalize_scenes(raw_scenes, base_dir):
         })
     # The same arithmetic guard wherever the piecewise renderer will run -
     # scene count, or a footage scene that forces that path (see render()).
+    if any(s.get("text") for s in scenes):
+        problem = text_overlay_problem()
+        if problem:
+            errors.append(f"text overlays cannot be drawn here: {problem}")
     if (len(scenes) > MAX_IMAGE_SLOTS
-            or any(s.get("media_kind") == "video" for s in scenes)):
+            or any(s.get("media_kind") == "video" or s.get("text") for s in scenes)):
         errors.extend(piecewise_problems(scenes))
     return scenes, errors
 
@@ -636,7 +741,13 @@ def _render_scene_pieces(index, piece, target, workdir):
         if length > 0
     ]
     split_labels = [f"p{i}" for i in range(len(wanted))]
-    parts.append(f"[m]split={len(wanted)}" + "".join(f"[{l}]" for l in split_labels))
+    source_label = "m"
+    overlay = piece["scene"].get("text")
+    if overlay:
+        parts.append(_text_overlay_filter(overlay, index, piece, target, workdir))
+        source_label = "mt"
+    parts.append(f"[{source_label}]split={len(wanted)}"
+                 + "".join(f"[{l}]" for l in split_labels))
     cmd_outputs = []
     for (name, start, length, path), label in zip(wanted, split_labels):
         out_label = f"{label}c"
@@ -652,6 +763,39 @@ def _render_scene_pieces(index, piece, target, workdir):
     return {name: path for name, _, _, path in wanted}
 
 
+def _filter_escape(value):
+    """Escape a path for use inside a single-quoted filter option value."""
+    return str(value).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
+def _text_overlay_filter(overlay, index, piece, target, workdir):
+    """The drawtext stage for one scene, reading its words from a file.
+
+    The text goes through a file with ``expansion=none``, so nothing the owner
+    types can be read as a filter expression or an escape. Times are scene
+    seconds; the clip starts at the scene's incoming overlap, so that offset
+    is added to land the text where the editor put it.
+    """
+    W, H, fps = target["width"], target["height"], float(target["fps"])
+    size = max(14, int(H / 18))
+    per_line = max(8, int(W * 0.8 / (size * 0.55)))
+    wrapped = "\n".join(textwrap.fill(line, per_line) for line in
+                        overlay["content"].splitlines() or [""])
+    text_path = workdir / f"{index:05d}-text.txt"
+    text_path.write_text(wrapped, encoding="utf-8")
+    y = {"top": "h*0.08", "center": "(h-text_h)/2",
+         "bottom": "h-text_h-h*0.08"}[overlay["position"]]
+    lead = piece["lead_frames"] / fps
+    a, b = lead + overlay["start_seconds"], lead + overlay["end_seconds"]
+    return (
+        f"[m]drawtext=fontfile='{_filter_escape(text_font_file())}':"
+        f"textfile='{_filter_escape(text_path)}':expansion=none:"
+        f"fontsize={size}:fontcolor=white:borderw=3:bordercolor=black@0.85:"
+        f"line_spacing=6:x=(w-text_w)/2:y={y}:"
+        f"enable='between(t,{a:.3f},{b:.3f})'[mt]"
+    )
+
+
 def _video_scene_input(piece, target):
     """Input arguments and filter for a scene rendered from owner footage.
 
@@ -665,7 +809,12 @@ def _video_scene_input(piece, target):
     frames = piece["total_frames"]
     # Looping is what makes a short clip usable; the trim below is what stops
     # it. An un-looped input would simply end early and leave black.
-    input_args = ["-stream_loop", "-1", "-i", str(piece["scene"]["image_path"])]
+    input_args = ["-stream_loop", "-1"]
+    trim_start = float(piece["scene"].get("trim_start_seconds") or 0.0)
+    if trim_start > 0:
+        # The in-point: the clip is read from here, and loops back to here.
+        input_args += ["-ss", f"{trim_start:.3f}"]
+    input_args += ["-i", str(piece["scene"]["image_path"])]
     filters = (
         f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
         f"crop={W}:{H},fps={fps},format=yuv420p,setsar=1,"
@@ -765,7 +914,8 @@ def render(spec, output_path):
     # in one timeline without the single filter graph having to special-case
     # every combination of them.
     if scenes and (len(scenes) > MAX_IMAGE_SLOTS
-                   or any(s.get("media_kind") == "video" for s in scenes)):
+                   or any(s.get("media_kind") == "video" or s.get("text")
+                          for s in scenes)):
         return render_scenes_piecewise(spec, output_path)
     run_ffmpeg(build_ffmpeg_command(spec, output_path))
     return output_path
@@ -823,8 +973,9 @@ def main():
     output_path = determine_output_path(spec, spec_path, args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = build_ffmpeg_command(spec, output_path)
-    run_ffmpeg(cmd)
+    # The same entry point the pipeline uses, so a footage or very long scene
+    # plan takes the piecewise path from the CLI too.
+    render(spec, output_path)
 
     if not output_path.is_file():
         log.error("ffmpeg reported success but output file is missing: %s", output_path)
