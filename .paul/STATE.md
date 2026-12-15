@@ -86,10 +86,16 @@ narrow screens; scene discovery drops the generate/cloud options and refuses a
 generation request in phone mode; PWA manifest and iOS/Android meta tags added.
 Tests: Python 1106 (1 skip), webapp 168, frontend 107, tsc clean.
 
-Not done: the PWA icons are plain placeholder squares; there is no service
-worker (so installable but not offline); camera-roll upload does not exist: the
-library only scans connected folders and ProjectOwnerMediaView only selects
-existing assets, so it needs a new authenticated multipart endpoint with size
-limits and owner-supplied rights recorded; the UI does not yet show a
-per-scene "awaiting your pick" banner. Next: confirm upload, then the picker
-banner, then Phase 3 (trim points and text overlays in the render spec, editor).
+Done, upload: POST /api/v1/library/upload/ (multipart `file`) catalogs a photo
+or clip from the phone with the sender recorded and NO rights or description,
+so it cannot be used until the owner annotates it. Cap CM_MAX_UPLOAD_MB
+(default 1024), types png/jpg/webp/gif/mp4/mov/m4v/webm (no HEIC). The library
+has an "Upload from this device" button. Tests: Python 1109 (1 skip), webapp
+175, frontend 109, tsc clean.
+
+Not done: the PWA icons are plain placeholder squares; no service worker (so
+installable but not offline); the UI has no per-scene "awaiting your pick"
+banner; an uploaded asset still needs the owner to open the existing annotate
+form (no guided prompt after upload yet); audio upload is not supported. Next:
+the awaiting-pick banner, then Phase 3 (trim points and text overlays in the
+render spec, then the editor).

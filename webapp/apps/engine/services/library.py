@@ -4,6 +4,8 @@ No business logic: scripts.media owns the catalog, scripts.ownermedia owns
 what "selectable" means and scripts.project owns writing a selection onto a
 production. This module only calls them.
 """
+import os
+import tempfile
 from pathlib import Path
 
 import scripts.media as media
@@ -27,6 +29,57 @@ def describe(identity):
 def annotate(identity, *, description, source, tags=(), origin="owner", rights=None):
     return ownermedia.annotate(identity, description=description, source=source,
                                tags=tags, origin=origin, rights=rights)
+
+
+class UploadError(ValueError):
+    """The upload was refused (type, size, unreadable media)."""
+
+
+def max_upload_bytes():
+    """Per-file cap, CM_MAX_UPLOAD_MB (default 1024). A phone clip is large."""
+    try:
+        return int(float(os.environ.get("CM_MAX_UPLOAD_MB", "1024")) * 1024 * 1024)
+    except ValueError:
+        return 1024 * 1024 * 1024
+
+
+def upload(uploaded, actor):
+    """Stage an uploaded file next to the library and register it.
+
+    Streams to a temp file inside the library directory (so the final move is
+    a same-filesystem rename), enforces the size cap while reading rather than
+    trusting the declared size, and always removes whatever is left of the
+    staged file. The result carries no rights: see media.register_upload.
+    """
+    catalog_dir = Path(media.DEFAULT_CATALOG).parent
+    staging = catalog_dir / "uploads-tmp"
+    staging.mkdir(parents=True, exist_ok=True)
+    limit = max_upload_bytes()
+    name = Path(getattr(uploaded, "name", "") or "").name
+    suffix = Path(name).suffix.lower()
+    if suffix not in media.UPLOAD_KINDS:
+        raise UploadError(f"Unsupported upload type '{suffix or name}'; "
+                          f"send one of: {', '.join(sorted(media.UPLOAD_KINDS))}")
+    fd, tmp_name = tempfile.mkstemp(dir=staging, suffix=suffix)
+    tmp = Path(tmp_name)
+    try:
+        written = 0
+        with os.fdopen(fd, "wb") as out:
+            for chunk in uploaded.chunks():
+                written += len(chunk)
+                if written > limit:
+                    raise UploadError(f"File is larger than the {limit // (1024 * 1024)} MB limit")
+                out.write(chunk)
+        if written == 0:
+            raise UploadError("The uploaded file is empty")
+        try:
+            asset, created = media.register_upload(tmp, original_name=name, actor=actor,
+                                                  catalog=media.DEFAULT_CATALOG)
+        except media.MediaError as e:
+            raise UploadError(str(e)) from e
+        return {"asset": ownermedia.describe(asset), "created": created}
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def scan(path):

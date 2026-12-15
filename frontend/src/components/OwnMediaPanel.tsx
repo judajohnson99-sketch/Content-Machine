@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   annotateAsset,
@@ -7,6 +7,7 @@ import {
   listLibrary,
   scanLibrary,
   setOwnerMedia,
+  uploadAsset,
   suggestMedia,
 } from "../api/library";
 import { fileUrl } from "../api/assets";
@@ -593,6 +594,55 @@ function AnnotationForm({ asset, onAnnotated }: { asset: LibraryAsset; onAnnotat
   );
 }
 
+// Send a photo or clip from this phone or tablet. Uploading says where the
+// file came from and nothing about the rights to it: the asset arrives
+// unusable until the owner describes it and states their rights.
+export function UploadFromDevice({ onUploaded }: { onUploaded: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const mutation = useMutation({
+    mutationFn: (file: File) => uploadAsset(file),
+    onSuccess: (result) => {
+      setError(null);
+      setMessage(
+        result.created
+          ? "Uploaded. Describe it and state your rights before using it."
+          : "You already had this one.",
+      );
+      onUploaded();
+    },
+    onError: (e: unknown) => {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "Upload failed.");
+    },
+  });
+
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept="image/*,video/*"
+        hidden
+        aria-label="Choose a photo or video to upload"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) mutation.mutate(file);
+          e.target.value = "";
+        }}
+      />
+      <Button size="sm" variant="ghost" disabled={mutation.isPending}
+              onClick={() => input.current?.click()}>
+        {mutation.isPending ? "Uploading…" : "Upload from this device"}
+      </Button>
+      {message && <p className={styles.scanResult}>{message}</p>}
+      {error && <p role="alert" className={styles.pickerError}>{error}</p>}
+    </>
+  );
+}
+
 export function ScanFolder({ onScanned }: { onScanned: () => void }) {
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState("");
@@ -613,9 +663,12 @@ export function ScanFolder({ onScanned }: { onScanned: () => void }) {
 
   if (!open) {
     return (
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-        Catalog a folder
-      </Button>
+      <>
+        <UploadFromDevice onUploaded={onScanned} />
+        <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+          Catalog a folder
+        </Button>
+      </>
     );
   }
   return (

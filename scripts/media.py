@@ -421,6 +421,34 @@ def register_external(path, *, description, tags, source, rights, provenance,
         return asset, created
 
 
+UPLOAD_KINDS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".m4v", ".webm"}
+
+
+def register_upload(path, *, original_name, actor, catalog=DEFAULT_CATALOG):
+    """Catalog a picture or clip the owner sent from their own device.
+
+    The upload is evidence of *where the bytes came from*, nothing more. It
+    records no rights and no description, so the asset cannot enter a
+    production (``select`` / ``rights_record`` refuse it) until the owner
+    annotates it and states their rights in their own words. Returns
+    ``(asset, created)``; the staged file is consumed either way.
+    """
+    suffix = Path(original_name or "").suffix.lower()
+    if suffix not in UPLOAD_KINDS:
+        raise MediaError(f"Unsupported upload type '{suffix or original_name}'; "
+                         f"send one of: {', '.join(sorted(UPLOAD_KINDS))}")
+    if not isinstance(actor, str) or not actor.strip():
+        raise MediaError("an upload must name who sent it")
+    return register_external(
+        path, description="", tags=["owner-upload"],
+        source=f"Uploaded by {actor.strip()} from their own device",
+        rights=None,
+        provenance={"upload": {"actor": actor.strip(),
+                               "original_name": Path(original_name).name,
+                               "uploaded_utc": datetime.now(timezone.utc).isoformat()}},
+        catalog=catalog)
+
+
 def update_rights(identity, rights, *, catalog=DEFAULT_CATALOG):
     """Replace one asset's rights record, e.g. when a person approves it."""
     with catalog_lock(catalog):

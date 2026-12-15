@@ -9,6 +9,7 @@ claim - choosing your own footage is not a judgement that it is good.
 """
 from rest_framework import status
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -87,6 +88,29 @@ class LibrarySuggestionsView(APIView):
             return Response(library_service.suggest(request.query_params.get("project", ""), request.query_params.get("role", "visuals")))
         except (ValueError, OSError) as exc:
             raise ValidationError({"detail": str(exc)}) from exc
+
+
+class LibraryUploadView(APIView):
+    """POST /api/v1/library/upload/ - multipart ``file``: send a picture or clip
+    from the phone or tablet into the owner's library.
+
+    The upload records who sent it and nothing about rights: the asset comes
+    back unusable until the owner describes it and states their rights through
+    the annotation endpoint. No view here can grant either.
+    """
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        uploaded = request.FILES.get("file")
+        if uploaded is None:
+            raise ValidationError({"detail": "send the file as multipart field 'file'"})
+        actor = getattr(request.user, "email", "") or request.user.get_username()
+        try:
+            result = library_service.upload(uploaded, actor)
+        except library_service.UploadError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(result, status=status.HTTP_201_CREATED if result["created"]
+                        else status.HTTP_200_OK)
 
 
 class LibraryScanView(APIView):

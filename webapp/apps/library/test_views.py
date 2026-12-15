@@ -160,3 +160,38 @@ class TestLibraryAssetFileView:
         assert b"".join(whole.streaming_content) == b"0123456789"
         assert part.status_code == 206
         assert b"".join(part.streaming_content) == b"234"
+
+
+@pytest.mark.django_db
+class TestLibraryUploadView:
+    def test_an_upload_is_registered_with_the_sender_and_returns_the_asset(self, client):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        result = {"asset": asset(rights=None, selectable=False), "created": True}
+        with patch("apps.library.views.library_service.upload", return_value=result) as upload:
+            response = client.post("/api/v1/library/upload/", {
+                "file": SimpleUploadedFile("IMG_1.png", b"png-bytes", content_type="image/png")},
+                format="multipart")
+        assert response.status_code == 201
+        assert response.json()["asset"]["selectable"] is False
+        assert upload.call_args.args[1] == "owner"  # the sender is the session user, not the body
+
+    def test_a_repeat_upload_is_ok_not_created(self, client):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        with patch("apps.library.views.library_service.upload",
+                   return_value={"asset": asset(), "created": False}):
+            response = client.post("/api/v1/library/upload/", {
+                "file": SimpleUploadedFile("a.png", b"x")}, format="multipart")
+        assert response.status_code == 200
+
+    def test_missing_file_and_refused_files_are_400(self, client):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        assert client.post("/api/v1/library/upload/", {}, format="multipart").status_code == 400
+        from apps.engine.services import library as service
+        with patch("apps.library.views.library_service.upload",
+                   side_effect=service.UploadError("Unsupported upload type '.exe'")):
+            response = client.post("/api/v1/library/upload/", {
+                "file": SimpleUploadedFile("a.exe", b"x")}, format="multipart")
+        assert response.status_code == 400
+
+    def test_anonymous_upload_is_rejected(self):
+        assert APIClient().post("/api/v1/library/upload/", {}, format="multipart").status_code == 403

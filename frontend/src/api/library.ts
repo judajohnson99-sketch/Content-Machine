@@ -1,4 +1,4 @@
-import { API_BASE_URL, apiGet, apiPost, apiPut } from "./client";
+import { API_BASE_URL, apiGet, apiPost, apiPut, apiUpload } from "./client";
 
 export interface MediaTransfer { id: string; state: string; message: string; request: { asset_ids: string[]; mode: string } }
 export function libraryConnections(): Promise<{ sources: { id: string; name: string; state: string; connected: boolean; detail: string | null }[]; transfers: MediaTransfer[]; visual_analysis_available: boolean; audio_analysis_available: boolean }> {
@@ -30,6 +30,13 @@ export function listLibrary(params: { kind?: MediaKind; query?: string } = {}):
   if (params.query) search.set("query", params.query);
   const suffix = search.toString() ? `?${search}` : "";
   return apiGet<LibraryListing>(`/library/${suffix}`);
+}
+
+// Send a picture or clip from this device into the library. The server
+// records who sent it and nothing else: the asset stays unusable until its
+// owner describes it and states their rights (annotateAsset).
+export function uploadAsset(file: File): Promise<{ asset: LibraryAsset; created: boolean }> {
+  return apiUpload<{ asset: LibraryAsset; created: boolean }>("/library/upload/", file);
 }
 
 export function scanLibrary(path: string): Promise<LibraryScanReport> {

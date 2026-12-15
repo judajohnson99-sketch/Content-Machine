@@ -41,6 +41,45 @@ class MediaTests(unittest.TestCase):
     def scan(self):
         return media.scan(self.source, self.catalog)
 
+    def test_an_upload_is_catalogued_but_unusable_until_the_owner_states_rights(self):
+        staged = self.base / "incoming.png"
+        shutil.copy2(self.image, staged)
+        asset, created = media.register_upload(staged, original_name="IMG_0001.PNG",
+                                               actor="owner@example.com", catalog=self.catalog)
+        self.assertTrue(created)
+        self.assertFalse(staged.exists(), "the staged file is consumed")
+        self.assertIsNone(asset["rights"], "an upload never invents a rights claim")
+        self.assertEqual(asset["description"], "")
+        self.assertIn("owner-upload", asset["tags"])
+        self.assertEqual(asset["provenance"]["upload"]["actor"], "owner@example.com")
+        with self.assertRaises(media.MediaError):
+            media.select(asset["id"], kind="image", catalog=self.catalog)
+        media.annotate(asset["id"], description="Rain on glass, shot on my phone",
+                       tags=["rain"], origin="owner", source="My own photo",
+                       rights={"source": "Owner", "license": "Owner's own work",
+                               "commercial_use": True, "evidence": "I took it"},
+                       catalog=self.catalog)
+        chosen, _ = media.select(asset["id"], kind="image", catalog=self.catalog)
+        self.assertEqual(chosen["id"], asset["id"])
+
+    def test_an_upload_of_the_same_bytes_is_not_a_second_asset(self):
+        for i in range(2):
+            staged = self.base / f"in{i}.png"
+            shutil.copy2(self.image, staged)
+            asset, created = media.register_upload(staged, original_name="a.png", actor="o@example.com",
+                                                   catalog=self.catalog)
+            self.assertEqual(created, i == 0)
+
+    def test_uploads_refuse_unsupported_types_and_anonymous_senders(self):
+        staged = self.base / "x.wav"
+        shutil.copy2(self.audio, staged)
+        with self.assertRaisesRegex(media.MediaError, "Unsupported upload type"):
+            media.register_upload(staged, original_name="x.wav", actor="o@example.com",
+                                  catalog=self.catalog)
+        with self.assertRaisesRegex(media.MediaError, "who sent"):
+            media.register_upload(self.image, original_name="a.png", actor=" ",
+                                  catalog=self.catalog)
+
     def annotate_all(self):
         for i, asset in enumerate(media.search(catalog=self.catalog)):
             media.annotate(asset["id"], description="Inspected test fixture",

@@ -52,6 +52,27 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+// Multipart upload: the browser sets the Content-Type (with its boundary)
+// itself, so none is passed here - setting one by hand breaks the boundary.
+export async function apiUpload<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "X-CSRFToken": csrfToken() },
+    body: form,
+  });
+  if (!response.ok) {
+    const responseBody = await response.json().catch(() => ({}));
+    throw new ApiError(
+      response.status,
+      responseBody.detail ?? summarizeFieldErrors(responseBody) ?? response.statusText,
+    );
+  }
+  return response.json() as Promise<T>;
+}
+
 export async function apiPut<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "PUT",

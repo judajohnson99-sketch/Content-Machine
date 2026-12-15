@@ -35,3 +35,45 @@ class TestGetStatus:
     def test_returns_none_for_an_unknown_project(self):
         with patch("scripts.project.status_report", return_value=None):
             assert projects_service.get_status("no-such-project") is None
+
+
+class TestLibraryUploadService:
+    """The real staging path against a throwaway catalog (needs ffprobe)."""
+
+    def _png(self):
+        from pathlib import Path
+        import scripts.media as media
+        fixtures = sorted((Path(media.__file__).resolve().parent.parent
+                           / "tests/fixtures/images").glob("*.png"))
+        return fixtures[0].read_bytes()
+
+    def test_upload_stages_registers_cleans_up_and_records_no_rights(self, tmp_path, monkeypatch):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        import scripts.media as media
+        from apps.engine.services import library
+        monkeypatch.setattr(media, "DEFAULT_CATALOG", tmp_path / "library" / "catalog.json")
+        result = library.upload(SimpleUploadedFile("IMG_9.png", self._png()), "o@example.com")
+        assert result["created"] is True
+        assert result["asset"]["rights"] in (None, {})
+        assert result["asset"]["selectable"] is False
+        assert list((tmp_path / "library" / "uploads-tmp").iterdir()) == []
+
+    def test_upload_enforces_the_size_cap_and_cleans_up(self, tmp_path, monkeypatch):
+        import pytest
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        import scripts.media as media
+        from apps.engine.services import library
+        monkeypatch.setattr(media, "DEFAULT_CATALOG", tmp_path / "library" / "catalog.json")
+        monkeypatch.setenv("CM_MAX_UPLOAD_MB", "0.0001")
+        with pytest.raises(library.UploadError, match="larger than"):
+            library.upload(SimpleUploadedFile("big.png", b"x" * 5000), "o@example.com")
+        assert list((tmp_path / "library" / "uploads-tmp").iterdir()) == []
+
+    def test_upload_refuses_other_types_before_writing(self, tmp_path, monkeypatch):
+        import pytest
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        import scripts.media as media
+        from apps.engine.services import library
+        monkeypatch.setattr(media, "DEFAULT_CATALOG", tmp_path / "library" / "catalog.json")
+        with pytest.raises(library.UploadError, match="Unsupported"):
+            library.upload(SimpleUploadedFile("a.exe", b"MZ"), "o@example.com")
