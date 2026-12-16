@@ -107,6 +107,13 @@ export interface QcSummary {
   checks: QcCheck[];
 }
 
+export interface SceneText {
+  content: string;
+  position: "top" | "center" | "bottom";
+  start_seconds: number;
+  end_seconds: number;
+}
+
 export interface SceneSummary {
   scene_id: string;
   section: string | null;
@@ -117,6 +124,9 @@ export interface SceneSummary {
   job_id: string | null;
   /** True while a phone-mode scene waits for the owner to choose a picture. */
   awaiting_pick?: boolean;
+  media_kind?: "image" | "video";
+  trim_start_seconds?: number;
+  text?: SceneText | null;
 }
 
 export interface StoryboardSummary {

@@ -7,6 +7,7 @@ urlpatterns = [
     path("from-goal/", views.ProductionFromGoalView.as_view(), name="project-from-goal"),
     path("<str:video_id>/", views.ProjectDetailView.as_view(), name="project-detail"),
     path("<str:video_id>/status/", views.ProjectStatusView.as_view(), name="project-status"),
+    path("<str:video_id>/edit/", views.ProjectEditView.as_view(), name="project-edit"),
     path("<str:video_id>/archive/", views.ProjectArchiveView.as_view(), name="project-archive"),
     path("<str:video_id>/assets/", views.ProjectAssetsView.as_view(), name="project-assets"),
     path("<str:video_id>/owner-media/", views.ProjectOwnerMediaView.as_view(),

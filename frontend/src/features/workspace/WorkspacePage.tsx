@@ -12,6 +12,7 @@ import { DeliverablePanel } from "../../components/DeliverablePanel";
 import { AssetsPanel } from "../../components/AssetsPanel";
 import { OwnMediaPanel } from "../../components/OwnMediaPanel";
 import { SceneSourcingPanel } from "../../components/SceneSourcingPanel";
+import { SceneEditorPanel } from "../../components/SceneEditorPanel";
 import { ReviewPanel } from "../../components/ReviewPanel";
 import { DiscoverMedia } from "../../components/DiscoverMedia";
 import { ResearchPanel } from "../../components/ResearchPanel";
@@ -297,6 +298,7 @@ export function WorkspacePage() {
                 disabledReason="Another operation is already in progress for this project."
               />
               <SceneSourcingPanel videoId={videoId} disabled={busy} />
+              <details className={styles.advanced} open><summary>Edit the film (order, length, footage start, text)</summary><SceneEditorPanel videoId={videoId} disabled={busy} /></details>
               <details className={styles.advanced}><summary>Discover media for this film</summary><DiscoverMedia initialQuery={project?.experiment?.goal_text || project?.selected_title || ""} /></details>
             </Card>}
 

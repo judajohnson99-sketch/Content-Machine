@@ -92,6 +92,23 @@ class ProductionGoalSerializer(serializers.Serializer):
                                       required=False, default="default")
 
 
+class StoryboardEditSerializer(serializers.Serializer):
+    """POST /api/v1/projects/{id}/edit/ body: one editor change.
+
+    Shape only - scripts.project.edit_storyboard re-validates everything
+    against the rules the renderer enforces. ``text`` may be an object (set)
+    or null (clear); the view tells "absent" from "null" by the raw body.
+    """
+    operation = serializers.ChoiceField(
+        choices=["reorder", "set_duration", "set_trim", "set_text"])
+    scene_id = serializers.CharField(required=False, max_length=64)
+    scene_ids = serializers.ListField(child=serializers.CharField(max_length=64),
+                                      required=False, max_length=1200)
+    duration_seconds = serializers.FloatField(required=False)
+    trim_start_seconds = serializers.FloatField(required=False)
+    text = serializers.DictField(required=False, allow_null=True)
+
+
 class ProjectDeleteSerializer(serializers.Serializer):
     """DELETE /api/v1/projects/{id}/ body.
 

@@ -26,6 +26,7 @@ from apps.engine.services import workers as workers_service
 from apps.library.serializers import OwnerMediaSelectionSerializer
 
 from .serializers import (
+    StoryboardEditSerializer,
     SceneRegenerateSerializer, VisualAssetChoiceSerializer, VisualAssetSearchSerializer,
     ProductionGoalSerializer, ProjectCreateSerializer, ProjectDeleteSerializer,
     ProjectSummarySerializer, ResearchBriefSerializer,
@@ -208,6 +209,33 @@ class ProjectOwnerMediaView(APIView):
             if "no such project" in str(e):
                 raise ProjectNotFound(str(e)) from e
             raise ValidationError({"detail": str(e)}) from e
+        return Response(result)
+
+
+class ProjectEditView(APIView):
+    """POST /api/v1/projects/{id}/edit/ - one change from the phone editor.
+
+    Reorder scenes, set a scene's length, a footage in-point or its text.
+    Translation only: scripts.project.edit_storyboard validates, audits and
+    marks the render stale. The actor is the signed-in user, never the body.
+    """
+
+    FIELDS = ("scene_id", "scene_ids", "duration_seconds", "trim_start_seconds", "text")
+
+    def post(self, request, video_id):
+        if projects_service.get_metadata(video_id) is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        serializer = StoryboardEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        params = {k: data[k] for k in self.FIELDS if k in request.data}
+        actor = (getattr(request.user, "email", "") or request.user.get_username())
+        try:
+            result = projects_service.edit(video_id, data["operation"], params, actor)
+        except project.EditError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        except project.ProjectError as e:
+            translate(e)
         return Response(result)
 
 

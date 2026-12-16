@@ -539,3 +539,55 @@ class TestProjectOwnerMediaView:
                                   {"music": []}, format="json")
         assert response.status_code == 200
         assert call.call_args[0][1] == {"music": []}
+
+
+@pytest.mark.django_db
+class TestProjectEditView:
+    def _exists(self):
+        return patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"})
+
+    def test_an_edit_is_passed_through_with_the_session_user_as_actor(self, client):
+        result = {"video_id": "vid", "operation": "set_duration", "scene_id": "s01",
+                  "timeline_seconds": 9.0, "scenes": [], "stale_stages": ["render"]}
+        with self._exists(), patch("apps.projects.views.projects_service.edit",
+                                   return_value=result) as edit:
+            response = client.post("/api/v1/projects/vid/edit/", {
+                "operation": "set_duration", "scene_id": "s01", "duration_seconds": 9,
+                "actor": "someone-else"}, format="json")
+        assert response.status_code == 200
+        assert response.json()["stale_stages"] == ["render"]
+        assert edit.call_args.args == ("vid", "set_duration",
+                                       {"scene_id": "s01", "duration_seconds": 9.0}, "owner")
+
+    def test_text_null_clears_and_absent_is_left_out(self, client):
+        with self._exists(), patch("apps.projects.views.projects_service.edit",
+                                   return_value={}) as edit:
+            client.post("/api/v1/projects/vid/edit/",
+                        {"operation": "set_text", "scene_id": "s01", "text": None}, format="json")
+        assert edit.call_args.args[2] == {"scene_id": "s01", "text": None}
+
+    def test_a_refused_edit_is_a_400_with_the_reason(self, client):
+        import scripts.project as project
+        with self._exists(), patch("apps.projects.views.projects_service.edit",
+                                   side_effect=project.EditError("only footage can be trimmed")):
+            response = client.post("/api/v1/projects/vid/edit/", {
+                "operation": "set_trim", "scene_id": "s01", "trim_start_seconds": 2},
+                format="json")
+        assert response.status_code == 400
+        assert "only footage" in response.json()["detail"]
+
+    def test_unknown_operations_missing_projects_and_busy_projects(self, client):
+        import scripts.project as project
+        with self._exists():
+            assert client.post("/api/v1/projects/vid/edit/", {"operation": "explode"},
+                               format="json").status_code == 400
+        with patch("apps.projects.views.projects_service.get_metadata", return_value=None):
+            assert client.post("/api/v1/projects/nope/edit/", {"operation": "reorder"},
+                               format="json").status_code == 404
+        with self._exists(), patch("apps.projects.views.projects_service.edit",
+                                   side_effect=project.ProjectBusyError("vid")):
+            assert client.post("/api/v1/projects/vid/edit/", {
+                "operation": "reorder", "scene_ids": ["a"]}, format="json").status_code == 409
+
+    def test_anonymous_edit_is_rejected(self):
+        assert APIClient().post("/api/v1/projects/vid/edit/", {}, format="json").status_code == 403

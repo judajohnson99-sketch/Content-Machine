@@ -2498,6 +2498,115 @@ def _waiting_for_gpu_result(jobs, stage, extra=None):
     return StageResult(False, WAITING_FOR_GPU_EXIT_CODE, message, data)
 
 
+class EditError(ValueError):
+    """An edit that cannot be applied; nothing was changed."""
+
+
+EDIT_OPERATIONS = ("reorder", "set_duration", "set_trim", "set_text")
+EDIT_HISTORY_LIMIT = 200
+MAX_SCENE_SECONDS = 3600.0
+
+
+def edit_storyboard(video_id, operation, params, actor):
+    """Apply one editor change to a project's storyboard.
+
+    The phone editor's only write path. It changes the editorial plan
+    (order, length, footage in-point, text) and nothing about what the
+    pictures *are*, so it never touches provenance or ``production_grade``.
+    Every call is validated against the same rules the renderer enforces, is
+    all-or-nothing, is recorded with who made it, and marks the render
+    stale: the next Produce renders the edited plan.
+    """
+    if not (actor or "").strip():
+        raise EditError("an edit records who made it; actor is required")
+    if operation not in EDIT_OPERATIONS:
+        raise EditError(f"unknown edit '{operation}'; use one of {', '.join(EDIT_OPERATIONS)}")
+    if not project_dir(video_id).is_dir():
+        raise ProjectError(f"no such project: {video_id}")
+    params = params or {}
+    with project_lock(video_id):
+        pdir = project_dir(video_id)
+        metadata_path = pdir / "metadata.json"
+        board = storyboard_mod.load(video_id)
+        if board is None or not metadata_path.is_file():
+            raise EditError(f"{video_id} has no storyboard to edit")
+        metadata = json.loads(metadata_path.read_text())
+        scenes = board["scenes"]
+
+        def find(scene_id):
+            for scene in scenes:
+                if scene["scene_id"] == scene_id:
+                    return scene
+            raise EditError(f"no such scene: {scene_id!r}")
+
+        if operation == "reorder":
+            wanted = params.get("scene_ids")
+            current = [s["scene_id"] for s in scenes]
+            if (not isinstance(wanted, list) or sorted(map(str, wanted)) != sorted(current)
+                    or len(set(wanted)) != len(wanted)):
+                raise EditError("reorder needs every scene id exactly once")
+            by_id = {s["scene_id"]: s for s in scenes}
+            board["scenes"] = scenes = [by_id[i] for i in wanted]
+            target, detail = None, {"scene_ids": list(wanted)}
+        else:
+            scene = find(params.get("scene_id"))
+            target = scene["scene_id"]
+            if operation == "set_duration":
+                seconds = params.get("duration_seconds")
+                if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                        or not 0.5 <= seconds <= MAX_SCENE_SECONDS):
+                    raise EditError(f"duration_seconds must be between 0.5 and {MAX_SCENE_SECONDS:g}")
+                scene["duration_seconds"] = float(seconds)
+                detail = {"duration_seconds": float(seconds)}
+            elif operation == "set_trim":
+                seconds = params.get("trim_start_seconds")
+                if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0:
+                    raise EditError("trim_start_seconds must be a number >= 0")
+                if seconds and ownermedia_mod.scene_media_kind(scene) != "video":
+                    raise EditError("only footage can be trimmed; this scene is a still")
+                if seconds:
+                    scene["trim_start_seconds"] = float(seconds)
+                else:
+                    scene.pop("trim_start_seconds", None)
+                detail = {"trim_start_seconds": float(seconds)}
+            else:  # set_text
+                raw = params.get("text")
+                if raw is None:
+                    scene.pop("text", None)
+                    detail = {"text": None}
+                else:
+                    problem = render.text_overlay_problem()
+                    if problem:
+                        raise EditError(f"text cannot be drawn on this server: {problem}")
+                    overlay, errors = render.normalize_text_overlay(
+                        raw, target, scene["duration_seconds"])
+                    if errors:
+                        raise EditError("; ".join(errors))
+                    scene["text"] = overlay
+                    detail = {"text": overlay}
+
+        # A change that would leave a scene shorter than the crossfades on
+        # either side of it is refused here, with the numbers, rather than
+        # saved and then failing the next render.
+        problems = render.piecewise_problems([
+            {"scene_id": s["scene_id"], "duration_seconds": s["duration_seconds"],
+             "transition": s.get("transition") or {}} for s in scenes])
+        if problems:
+            raise EditError("; ".join(problems))
+
+        storyboard_mod.save(video_id, board)
+        metadata["scenes"] = storyboard_mod.scene_summary(board)
+        history = list(metadata.get("edits") or [])
+        history.append({"utc": utc_now(), "actor": actor.strip(), "operation": operation,
+                        "scene_id": target, **detail})
+        metadata["edits"] = history[-EDIT_HISTORY_LIMIT:]
+        metadata.setdefault("status", {})["render"] = "PENDING"
+        save_metadata(pdir, metadata)
+    return {"video_id": video_id, "operation": operation, "scene_id": target,
+            "timeline_seconds": board["timeline_seconds"],
+            "scenes": metadata["scenes"], "stale_stages": ["render"]}
+
+
 def record_visual_grade(video_id, reviewer, production_grade, notes=""):
     """A human's explicit claim about the project's visuals.
 

@@ -160,7 +160,7 @@ def text_font_file():
     return None
 
 
-def _normalize_text_overlay(raw, where, duration):
+def normalize_text_overlay(raw, where, duration):
     """Validate a scene's text overlay. Returns ``(overlay | None, errors)``."""
     if raw is None:
         return None, []
@@ -274,7 +274,7 @@ def _normalize_scenes(raw_scenes, base_dir):
         elif trim_start and media_kind != "video":
             errors.append(f"{where}: 'trim_start_seconds' only applies to footage; "
                           "a still has nothing to trim")
-        overlay, overlay_errors = _normalize_text_overlay(
+        overlay, overlay_errors = normalize_text_overlay(
             raw_scene.get("text"), where,
             duration if isinstance(duration, (int, float)) and not isinstance(duration, bool)
             else 0.0)

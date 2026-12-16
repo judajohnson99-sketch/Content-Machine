@@ -620,6 +620,10 @@ def scene_summary(storyboard):
             # Phone mode: this scene needs a picture nothing local can make,
             # so it waits for a person to choose one. Cleared by the choice
             # itself (the scene gains an image), never stored as a state.
+            "media_kind": ((s.get("source") or {}).get("media_kind") or "image")
+                          if (s.get("source") or {}).get("kind") == "owner_media" else "image",
+            "trim_start_seconds": s.get("trim_start_seconds") or 0.0,
+            "text": s.get("text") or None,
             "awaiting_pick": bool((s.get("generation") or {}).get("awaiting_pick"))
                              and not s.get("image"),
         }

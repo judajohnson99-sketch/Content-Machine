@@ -1602,6 +1602,11 @@ class TestProduceSceneSelection(ProduceTestCase):
         self.assertTrue(project.produce_uses_scenes(self.video_id, self.metadata()))
 
 
+def storyboard_mod_for_tests():
+    import storyboard
+    return storyboard
+
+
 class TestGpuWorkerDeferral(unittest.TestCase):
     """A depicted-imagery stage that no synchronous provider can serve is
     queued for the GPU worker (exit 2, never FAILED) when one is enrolled,
@@ -1706,6 +1711,65 @@ class TestGpuWorkerDeferral(unittest.TestCase):
         self.assertEqual(raw[0]["text"], {"content": "Hello"})
         self.assertNotIn("trim_start_seconds", raw[1])
         self.assertNotIn("text", raw[1])
+
+    def edit_board(self, scenes=3):
+        self.scaffold()
+        board = project.run_storyboard(self.video_id, scene_count=scenes)
+        self.assertTrue(board.ok, board.message)
+        return storyboard_mod_for_tests().load(self.video_id)
+
+    def test_editor_reorders_changes_length_and_audits_and_stales_the_render(self):
+        board = self.edit_board()
+        ids = [s["scene_id"] for s in board["scenes"]]
+        flipped = list(reversed(ids))
+        result = project.edit_storyboard(self.video_id, "reorder", {"scene_ids": flipped},
+                                         "o@example.com")
+        self.assertEqual([s["scene_id"] for s in result["scenes"]], flipped)
+        self.assertEqual(result["stale_stages"], ["render"])
+        result = project.edit_storyboard(self.video_id, "set_duration",
+                                         {"scene_id": ids[0], "duration_seconds": 9}, "o@example.com")
+        saved = storyboard_mod_for_tests().load(self.video_id)
+        self.assertEqual(next(s for s in saved["scenes"] if s["scene_id"] == ids[0])["duration_seconds"], 9.0)
+        self.assertEqual(result["timeline_seconds"], saved["timeline_seconds"])
+        meta = json.loads((self.pdir / "metadata.json").read_text())
+        self.assertEqual(meta["status"]["render"], "PENDING")
+        self.assertEqual([e["operation"] for e in meta["edits"]], ["reorder", "set_duration"])
+        self.assertEqual(meta["edits"][0]["actor"], "o@example.com")
+        self.assertIsNone(meta.get("provenance", {}).get("images", {}).get("production_grade"))
+
+    def test_editor_text_set_and_cleared(self):
+        board = self.edit_board(2)
+        sid = board["scenes"][0]["scene_id"]
+        done = project.edit_storyboard(self.video_id, "set_text",
+                                       {"scene_id": sid, "text": {"content": "Rain on glass"}},
+                                       "o@example.com")
+        self.assertEqual(done["scenes"][0]["text"]["content"], "Rain on glass")
+        cleared = project.edit_storyboard(self.video_id, "set_text",
+                                          {"scene_id": sid, "text": None}, "o@example.com")
+        self.assertIsNone(cleared["scenes"][0]["text"])
+
+    def test_editor_refuses_bad_edits_and_changes_nothing(self):
+        board = self.edit_board(2)
+        ids = [s["scene_id"] for s in board["scenes"]]
+        before = (self.pdir / "storyboard.json").read_text() if (self.pdir / "storyboard.json").exists() else None
+        bad = [
+            ("reorder", {"scene_ids": ids[:1]}),
+            ("reorder", {"scene_ids": [ids[0], ids[0]]}),
+            ("set_duration", {"scene_id": ids[0], "duration_seconds": 0.1}),
+            ("set_duration", {"scene_id": "nope", "duration_seconds": 3}),
+            ("set_trim", {"scene_id": ids[0], "trim_start_seconds": 2}),   # a still
+            ("set_text", {"scene_id": ids[0], "text": {"content": ""}}),
+            ("explode", {}),
+        ]
+        for operation, params in bad:
+            with self.assertRaises(project.EditError, msg=(operation, params)):
+                project.edit_storyboard(self.video_id, operation, params, "o@example.com")
+        with self.assertRaisesRegex(project.EditError, "actor"):
+            project.edit_storyboard(self.video_id, "reorder", {"scene_ids": ids}, " ")
+        after = (self.pdir / "storyboard.json").read_text() if (self.pdir / "storyboard.json").exists() else None
+        self.assertEqual(before, after)
+        meta = json.loads((self.pdir / "metadata.json").read_text())
+        self.assertNotIn("edits", meta)
 
     def test_cloud_only_is_off_by_default(self):
         self.assertFalse(project.cloud_only({}))

@@ -29,6 +29,11 @@ def set_archived(video_id, archived, actor, reason=""):
     return project.set_archived(video_id, archived, actor, reason=reason)
 
 
+def edit(video_id, operation, params, actor):
+    """One editor change to the storyboard (scripts.project.edit_storyboard)."""
+    return project.edit_storyboard(video_id, operation, params, actor)
+
+
 def get_status(video_id):
     """The status_report dict, or None if the project doesn't exist."""
     return project.status_report(video_id)

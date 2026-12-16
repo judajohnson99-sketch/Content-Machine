@@ -108,9 +108,18 @@ the render.py CLI now calls render() like the pipeline, so footage and long
 plans no longer fail from the CLI. Tests: Python 1119 (1 skip), webapp 175,
 frontend 111.
 
-Not done: the Kdenlive export ignores trim and text; nothing writes trim/text
-onto the storyboard yet (no editor API); PWA icons are placeholders; no service
-worker; no guided prompt after an upload; audio upload unsupported. Next:
-Phase 3b, an editor API (reorder, duration, trim, text, remove a scene, each
-audited, marking render stale) then a touch timeline UI and a low-resolution
-preview render.
+Done, Phase 3b (editor): POST /api/v1/projects/{id}/edit/ applies one change
+(reorder, set_duration, set_trim, set_text) via project.edit_storyboard: all or
+nothing, checked against the renderer's rules (crossfade/length, footage only
+for trim, text needs drawtext and a font), audited in metadata["edits"] with the
+session user, marks render PENDING, never touches provenance. Scene summaries
+now carry media_kind, trim_start_seconds and text. The workspace has an "Edit
+the film" panel (up/down reorder, seconds, clip start, text, then "Render the
+edited film"). Tests: Python 1122 (1 skip), webapp 180, frontend 118, tsc clean.
+
+Not done: low-resolution preview render (an edit needs a full Produce to see);
+remove-scene and add-scene edits; drag reordering; the Kdenlive export ignores
+trim and text; PWA icons are placeholders; no service worker; no guided prompt
+after an upload; audio upload unsupported; nothing has been tried on a real
+phone or in a browser. Next: a preview render at low resolution, then remove
+scene (must also unpin owner media for it).
