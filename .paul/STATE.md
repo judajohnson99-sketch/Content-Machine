@@ -70,8 +70,10 @@ and are not restated here.
 
 ## Session Continuity
 
-Latest request: post-merge validation. Installed melt and frei0r plugins in
-this container (not repo changes), ran the real Kdenlive export, wrote the
-Windows GPU validation procedure, refreshed the code graph. Provider and GPU
-validation are blocked on network access, keys and the desktop being on. No
-code changed; only WORKER_RUNBOOK.md and this file.
+Latest request: install third-party skills. Vendored lemo-opuscar, pixelfx
+and video-shotcraft verbatim into .claude/skills/ on the owner's explicit
+override of the skill-discovery vetting policy; provenance and risks are in
+REGISTRY.md. manim, librosa, mcp-for-blender and react-three-rapier are
+libraries or an MCP server, not skills, so nothing was installed for them.
+Not committed yet. Next: owner decides whether to commit (video-shotcraft
+adds 57 MB) and whether lemo-opuscar's non-commercial licence is acceptable.
