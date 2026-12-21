@@ -11,6 +11,8 @@ import os
 import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent           # webapp/
 CONTENT_MACHINE_ROOT = BASE_DIR.parent                              # content-machine/
 
@@ -26,7 +28,13 @@ from scripts.envfile import load_env_file  # noqa: E402
 
 load_env_file(CONTENT_MACHINE_ROOT / ".env")
 
-SECRET_KEY = 'django-insecure-55^1i)5y=cxo@z9#3svfm*f19w3a#xf+@@&9s-*%hqjj@y56r8'
+# Signs sessions and password-reset links. It comes from the environment (or
+# .env) and has no default: a key in the source is a key anyone can sign with.
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY is not set. Add it to .env. Generate one: "
+        "python -c \"import secrets; print(secrets.token_urlsafe(64))\"")
 
 DEBUG = True
 
