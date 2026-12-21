@@ -395,3 +395,11 @@
   background: var(--warning-bg);
   border: 1px solid var(--warning-border);
 }
+
+/* The one line explaining the one status above it. */
+.stateReason {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  max-width: 62ch;
+}

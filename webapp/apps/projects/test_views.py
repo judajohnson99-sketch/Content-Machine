@@ -28,6 +28,7 @@ class TestProjectListView:
             "video_id": "abc", "selected_title": "Title", "concept_id": None,
             "niche": None, "overall_status": "NEEDS_ATTENTION", "created_utc": None,
             "archived": False, "preview_image": None,
+            "runtime_seconds": 600.0, "runtime_source": "timeline",
         }]
         with patch("apps.projects.views.projects_service.list_projects", return_value=fake):
             response = client.get("/api/v1/projects/")
@@ -87,12 +88,18 @@ class TestProjectStatusView:
         assert response.status_code == 404
 
     def test_returns_the_status_report_unmodified(self, client):
+        # The full shape status_report() returns: the gate's verdict plus the
+        # one production state and the one runtime, which every surface reads
+        # instead of picking among metadata, video_spec and the storyboard.
         fake = {
             "video_id": "abc", "recorded": "READY_FOR_REVIEW",
             "verdict": "READY_FOR_REVIEW", "blocking": [], "stale": False,
             "digest_state": "MATCHES",
             "quality": {"assessed": False, "verdict": None, "current": None,
                         "counts": None, "unavailable": []},
+            "state": "READY_FOR_REVIEW",
+            "state_reason": "everything the studio can check has passed",
+            "runtime_seconds": 600.0, "runtime_source": "timeline",
         }
         with patch("apps.projects.views.projects_service.get_status", return_value=fake):
             response = client.get("/api/v1/projects/abc/status/")

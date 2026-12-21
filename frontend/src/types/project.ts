@@ -17,6 +17,9 @@ export interface ProjectSummary {
   approved?: boolean;
   /** The revision this production is on (0 = the original cut). */
   revision?: number;
+  /** The one runtime (scripts.project.runtime()), and its provenance. */
+  runtime_seconds?: number | null;
+  runtime_source?: "timeline" | "target" | "unknown";
 }
 
 export interface StatusReport {
@@ -27,7 +30,24 @@ export interface StatusReport {
   stale: boolean | null;
   digest_state: string | null;
   quality: QualitySummary | null;
+  /** The one state a production is in (scripts.project.PRODUCTION_STATES),
+   *  recomputed server-side on every read. This is the only status any
+   *  primary surface shows; `verdict` is the gate's narrower answer behind
+   *  it and `status.*` are the per-stage details. */
+  state?: ProductionState;
+  /** One line saying why it is in that state. */
+  state_reason?: string;
+  /** The runtime, from the timeline when a shot plan exists
+   *  (scripts.project.runtime()). The one number titles, headers and stats
+   *  read - never video_spec, metadata.target or a length typed in prose. */
+  runtime_seconds?: number | null;
+  runtime_source?: "timeline" | "target" | "unknown";
 }
+
+/** scripts.project.PRODUCTION_STATES, in the same precedence order. */
+export type ProductionState =
+  | "WORKING" | "APPROVED" | "REVISING" | "NEEDS_ATTENTION"
+  | "READY_FOR_REVIEW" | "WAITING_FOR_WORKER" | "FAILED" | "DRAFT";
 
 // GET /projects/{id}/ returns metadata.json verbatim - there is no fixed
 // serializer contract for it (architecture plan §12), so only the fields

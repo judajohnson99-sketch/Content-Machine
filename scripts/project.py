@@ -230,8 +230,11 @@ def build_metadata(video_id, title, concept, audience, duration, resolution, fps
         "audience": audience or "",
         "hypothesis": "",
         "visual_style": "",
-        "title_candidates": [title] if title else [],
-        "selected_title": title or PLACEHOLDER_TITLE,
+        # Normalised on the way in, not on the way out: a runtime or a pipe
+        # chain typed on the command line would otherwise be the one title
+        # that never passes through the creative stage's repair.
+        "title_candidates": [natural_title(title)] if natural_title(title) else [],
+        "selected_title": natural_title(title, fallback=PLACEHOLDER_TITLE),
         "description": "",
         "tags": [],
         "scenes": [],
@@ -1674,11 +1677,24 @@ def run_creative(video_id, force=False):
             return StageResult(False, 1, str(e))
 
         placeholder_title = not metadata.get("selected_title") or metadata["selected_title"] == PLACEHOLDER_TITLE
+        brief_title = natural_title(brief["title"], fallback=PLACEHOLDER_TITLE)
         if placeholder_title or force:
-            metadata["selected_title"] = brief["title"]
+            metadata["selected_title"] = brief_title
             metadata.setdefault("title_candidates", [])
-            if brief["title"] not in metadata["title_candidates"]:
-                metadata["title_candidates"].append(brief["title"])
+            if brief_title not in metadata["title_candidates"]:
+                metadata["title_candidates"].append(brief_title)
+        else:
+            # An older project carrying "Main | Qualifier | 6 Minutes" is
+            # repaired in place on the next creative pass rather than left to
+            # publish a runtime no render was ever checked against.
+            repaired = natural_title(metadata["selected_title"],
+                                     fallback=metadata["selected_title"])
+            if repaired != metadata["selected_title"]:
+                log.info("Title normalised: %r -> %r",
+                         metadata["selected_title"], repaired)
+                metadata["selected_title"] = repaired
+        metadata["title_candidates"] = [
+            natural_title(t, fallback=t) for t in (metadata.get("title_candidates") or [])]
         if not metadata.get("description") or force:
             metadata["description"] = brief["description"]
         if not metadata.get("script") or force:
@@ -2359,6 +2375,76 @@ def distinct_image_budget():
     return max(value, 1)
 
 
+def _unapplied_reason(parameter, value, metadata, board, applied):
+    """Why the build did not take this research directive.
+
+    One honest sentence per parameter, derived from the artefacts rather than
+    written in advance: a reason that cannot be checked against the plan is
+    not better than no reason. The final fallback names the real situation -
+    no stage reads this parameter yet - because "unimplemented" is a reason a
+    person can act on, and silence is not.
+    """
+    board = board or {}
+    scenes = board.get("scenes") or []
+
+    if parameter == "typical_duration_seconds":
+        planned = board.get("timeline_seconds") or (
+            (metadata.get("target") or {}).get("duration_seconds"))
+        if planned:
+            return (f"this production is planned at {float(planned):.0f}s; research "
+                    f"describes how long videos in the niche run and does not "
+                    f"retarget a video that already has a length - change it "
+                    f"deliberately with produce --duration {int(float(value))}")
+        return (f"research suggests {int(float(value))}s for the niche; this "
+                f"production has no length set yet, so nothing was overridden")
+
+    if parameter == "audio_emphasis":
+        layers = ((metadata.get("audio_plan") or {}).get("composition") or {}).get("layers") or []
+        providers = sorted({str(layer.get("provider")) for layer in layers if layer.get("provider")})
+        named = [str(v) for v in (value if isinstance(value, list) else [value])]
+        missing = [n for n in named if n not in providers]
+        if not layers:
+            return ("no audio plan has been composed yet, so these layers have "
+                    "not been offered to the design pass")
+        if missing:
+            return (f"named by sources but absent from the composition: "
+                    f"{', '.join(missing)}; the design pass built "
+                    f"{', '.join(providers)} instead")
+        return ("the layers are present in the composition; this directive "
+                "shapes the design pass rather than a single parameter")
+
+    if parameter == "scene_count":
+        if scenes:
+            return (f"the plan holds {len(scenes)} shot(s): how many pictures a "
+                    f"video needs is a visual decision, not a function of its "
+                    f"length, so a count derived from shot length does not "
+                    f"override it")
+        return "no shot plan has been built yet"
+
+    if parameter == "seconds_per_scene":
+        if scenes:
+            held = scenes[0].get("duration_seconds")
+            return (f"each shot is held {float(held):.1f}s instead: the plan's "
+                    f"{len(scenes)} shot(s) over its runtime decide the hold, and "
+                    f"a hold below {storyboard_mod.MIN_SCENE_SECONDS:.0f}s is refused")
+        return "no shot plan has been built yet"
+
+    if parameter == "transition_seconds":
+        if scenes:
+            held = float(scenes[0].get("duration_seconds") or 0)
+            return (f"bounded by the shot it leaves: a dissolve cannot exceed "
+                    f"40% of a {held:.1f}s hold, whatever research says")
+        return "no shot plan has been built yet"
+
+    if parameter == "motion_style":
+        known = ", ".join(sorted(storyboard_mod.MOTION_STYLE_CYCLES))
+        return (f"{value!r} is not a movement style this renderer implements "
+                f"(it has {known}), so the default cycle was kept")
+
+    return ("no stage reads this parameter yet, so research can suggest it but "
+            "nothing in the build can act on it")
+
+
 def write_research_influence(video_id, pdir, directives, board=None):
     """Record what sourced research actually changed about this production.
 
@@ -2370,6 +2456,19 @@ def write_research_influence(video_id, pdir, directives, board=None):
     itself.
     """
     applied = dict((board or {}).get("research_applied") or {})
+    values = (directives or {}).get("values") or {}
+    metadata = {}
+    meta_path = pdir / "metadata.json"
+    if meta_path.is_file():
+        try:
+            metadata = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            metadata = {}
+    not_applied = [
+        {"parameter": name, "value": values[name],
+         "reason": _unapplied_reason(name, values[name], metadata, board, applied)}
+        for name in sorted(set(values) - set(applied))
+    ]
     record = {
         "video_id": video_id,
         "recorded_utc": utc_now(),
@@ -2381,9 +2480,13 @@ def write_research_influence(video_id, pdir, directives, board=None):
         "findings_researched_utc": (directives or {}).get("findings_researched_utc"),
         "decisions": (directives or {}).get("decisions", []),
         "applied": applied,
-        "suggested_not_applied": sorted(
-            set((directives or {}).get("values", {})) - set(applied)
-            - {"scene_count", "typical_duration_seconds"}),
+        # Every directive the build did not take, each with the reason it did
+        # not. Two parameters used to be filtered out of this list entirely,
+        # which made "research-driven" unfalsifiable: a finding that was
+        # silently dropped looked exactly like a finding that was never made.
+        # A reason is now mandatory - the resolver below has a fallback for
+        # every parameter rather than an omission.
+        "suggested_not_applied": not_applied,
         "scene_count": len((board or {}).get("scenes") or []) or None,
         "timeline_seconds": (board or {}).get("timeline_seconds"),
     }
@@ -3304,6 +3407,136 @@ def gate_digest(pdir, metadata, video_path):
     return hashlib.sha256(blob).hexdigest()
 
 
+def project_is_busy(video_id):
+    """Whether a mutating stage holds this project's lock right now.
+
+    A non-blocking probe of the same fcntl lock every mutating domain
+    function takes, so it is true for a CLI run, a web request and a Celery
+    task alike, and it is never stored: an interrupted process releases the
+    lock with its file descriptor, which is exactly why a crash cannot leave
+    a project stuck looking busy.
+    """
+    lock_path = project_dir(video_id) / ".lock"
+    if not lock_path.is_file():
+        return False
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+# --------------------------------------------------------------------------
+# one state machine
+# --------------------------------------------------------------------------
+
+# A production used to describe itself in nine or ten labels at once:
+# status.assets, status.render, status.qc, status.package, status.scenes,
+# status.storyboard, three research labels, plus the recomputed verdict, plus
+# a PipelineRun status per stage. Every surface then picked whichever subset
+# it trusted, and no two picked the same one. These are the states - the one
+# closed set - and PRODUCTION_STATES is their order of precedence, which is
+# the machine: the first condition that holds is the state.
+#
+# Derived on every read from artefacts and the gate, never stored, so it
+# cannot go stale and cannot be set by anything that merely wants it to be
+# true. The per-stage labels stay on disk as the detail behind it.
+PRODUCTION_STATES = (
+    "WORKING",             # a mutating stage holds the lock right now
+    "APPROVED",            # the latest human decision was approval
+    "REVISING",            # a rejection asked for specific work; it is pending
+    "NEEDS_ATTENTION",     # rendered, and the gate is holding something back
+    "READY_FOR_REVIEW",    # rendered, gate clean, waiting on a person
+    "WAITING_FOR_WORKER",  # image jobs are queued for a machine that is away
+    "FAILED",              # a stage failed closed and recorded why
+    "DRAFT",               # exists, nothing built yet
+)
+
+
+def _queued_image_jobs(video_id):
+    """This project's generation jobs still waiting to be claimed."""
+    try:
+        import worker
+        return [j for j in worker.load_jobs()
+                if j.get("project_id") == video_id and j.get("state") == worker.QUEUED]
+    except Exception:  # noqa: BLE001 - a read model must not fail on the queue
+        return []
+
+
+_STAGE_LABELS = ("subject_research", "competitor_research", "youtube_intelligence",
+                 "storyboard", "scenes", "assets", "render", "qc", "package")
+
+
+def production_state(video_id, metadata=None, verdict=None, blocking=None):
+    """The one state a production is in, and one line saying why.
+
+    ``{"state", "reason"}`` with ``state`` from PRODUCTION_STATES. Callers
+    that already computed the gate pass ``verdict``/``blocking`` so the gate
+    is not evaluated twice for one page; everything else is read here.
+    """
+    pdir = project_dir(video_id)
+    if metadata is None:
+        meta_path = pdir / "metadata.json"
+        if not meta_path.is_file():
+            return {"state": "DRAFT", "reason": "no such production"}
+        try:
+            metadata = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            return {"state": "FAILED", "reason": "this project's metadata.json cannot be read"}
+
+    if project_is_busy(video_id):
+        return {"state": "WORKING", "reason": "a stage is running on this production now"}
+
+    publish = metadata.get("publish") or {}
+    if publish.get("approved_by_human") is True:
+        return {"state": "APPROVED", "reason": "a person approved this cut"}
+
+    pending = metadata.get("revision_pending") or {}
+    if pending:
+        number = pending.get("number")
+        return {"state": "REVISING",
+                "reason": f"revision {number} was asked for and has not been built yet"
+                          if number else "a revision was asked for and has not been built yet"}
+
+    rendered = (pdir / "output" / f"{video_id}.mp4").is_file()
+    if rendered:
+        if blocking is None or verdict is None:
+            report = status_report(video_id)
+            blocking = (report or {}).get("blocking") or []
+        if blocking:
+            first = blocking[0]
+            more = f" (+{len(blocking) - 1} more)" if len(blocking) > 1 else ""
+            return {"state": "NEEDS_ATTENTION", "reason": f"{first}{more}"}
+        return {"state": "READY_FOR_REVIEW",
+                "reason": "everything the studio can check has passed; the decision is a person's"}
+
+    queued = _queued_image_jobs(video_id)
+    if queued:
+        try:
+            import worker
+            detail = worker.depicted_readiness()["detail"]
+        except Exception:  # noqa: BLE001
+            detail = "no capable worker has reported in"
+        return {"state": "WAITING_FOR_WORKER",
+                "reason": f"{len(queued)} image job(s) queued; {detail}"}
+
+    status = metadata.get("status") or {}
+    failed = [name for name in _STAGE_LABELS if status.get(name) == "FAILED"]
+    if failed:
+        reason = status.get("research_error") or f"{failed[0]} failed"
+        return {"state": "FAILED", "reason": reason}
+
+    return {"state": "DRAFT", "reason": "nothing has been built for this production yet"}
+
+
 def status_report(video_id):
     """The pure verdict computation behind `status` - JSON-serializable.
 
@@ -3323,7 +3556,10 @@ def status_report(video_id):
     recorded = status.get("overall", "UNKNOWN")
     video_path = pdir / "output" / f"{video_id}.mp4"
 
+    length = runtime(video_id, metadata=metadata)
     if not video_path.is_file():
+        state = production_state(video_id, metadata=metadata,
+                                 verdict="NOT_RENDERED", blocking=[])
         return {
             "video_id": video_id,
             "recorded": recorded,
@@ -3332,6 +3568,10 @@ def status_report(video_id):
             "stale": None,
             "digest_state": None,
             "quality": quality.summary(pdir, video_path),
+            "state": state["state"],
+            "state_reason": state["reason"],
+            "runtime_seconds": length["seconds"],
+            "runtime_source": length["source"],
         }
 
     qc_path = pdir / "output" / "qc_report.json"
@@ -3360,6 +3600,8 @@ def status_report(video_id):
     else:
         digest_state = "MATCHES"
 
+    state = production_state(video_id, metadata=metadata,
+                             verdict=verdict, blocking=blocking)
     return {
         "video_id": video_id,
         "recorded": recorded,
@@ -3368,6 +3610,13 @@ def status_report(video_id):
         "stale": recorded != verdict,
         "digest_state": digest_state,
         "quality": quality.summary(pdir, video_path),
+        # The one state every surface shows, and the one line explaining it.
+        # `verdict` stays as the gate's own narrower answer for the CLI and
+        # the contract; it is an input to this, not a second headline.
+        "state": state["state"],
+        "state_reason": state["reason"],
+        "runtime_seconds": length["seconds"],
+        "runtime_source": length["source"],
     }
 
 
@@ -3402,12 +3651,17 @@ def project_summary(video_id):
         return None
     status = metadata.get("status", {})
     experiment = metadata.get("experiment") or {}
+    length = runtime(pdir.name, metadata=metadata)
     return {
         "video_id": metadata.get("video_id", pdir.name),
         "selected_title": metadata.get("selected_title"),
         "concept_id": experiment.get("concept_id"),
         "niche": experiment.get("niche"),
         "overall_status": status.get("overall", "UNKNOWN"),
+        # One runtime, and where it came from, so no surface has to pick
+        # between four numbers that disagree (see runtime()).
+        "runtime_seconds": length["seconds"],
+        "runtime_source": length["source"],
         "created_utc": metadata.get("created_utc"),
         # Archived projects stay on disk, in every read model and in the
         # Review Center's history; they only leave the active views. Nothing
@@ -4165,6 +4419,138 @@ def set_project_duration(video_id, seconds):
         if board_path.is_file():
             board_path.unlink()
     return True
+
+
+# --------------------------------------------------------------------------
+# runtime: one number, and one artefact entitled to state it
+# --------------------------------------------------------------------------
+
+# How long the video is was previously answerable from four places that
+# disagreed: video_spec.duration_seconds (what was asked for),
+# metadata.target.duration_seconds (a copy of the same), the storyboard's
+# timeline_seconds (what was actually planned) and whatever a title template
+# had typed into it. The title claimed six minutes over a ninety-second
+# render, which is the failure this exists to make impossible.
+#
+# The rule: the timeline states the runtime. Everything that displays or
+# claims a length reads it from here, and a target is only an answer while no
+# timeline exists yet.
+RUNTIME_FROM_TIMELINE = "timeline"
+RUNTIME_FROM_TARGET = "target"
+RUNTIME_UNKNOWN = "unknown"
+
+
+def runtime(video_id, metadata=None, board=None):
+    """This video's runtime and where the number came from.
+
+    ``{"seconds": float|None, "source": "timeline"|"target"|"unknown"}``.
+
+    ``timeline`` is the shot plan's own total - the sum of its shots less one
+    overlap per dissolve, computed by storyboard.build_storyboard and
+    therefore the only number that matches what ffmpeg will emit.
+    ``target`` is what the project was asked for and is reported only until a
+    plan exists. The two are normally equal because the plan is solved to hit
+    the target; when they differ the plan wins, because the plan is what gets
+    rendered.
+
+    Takes already-loaded ``metadata``/``board`` when the caller has them, so
+    a read model does not re-open the same files per field.
+    """
+    if board is None:
+        board = storyboard_mod.load(video_id)
+    timeline = (board or {}).get("timeline_seconds")
+    if isinstance(timeline, (int, float)) and not isinstance(timeline, bool) and timeline > 0:
+        return {"seconds": round(float(timeline), 3), "source": RUNTIME_FROM_TIMELINE}
+
+    pdir = project_dir(video_id)
+    if metadata is None:
+        meta_path = pdir / "metadata.json"
+        if meta_path.is_file():
+            try:
+                metadata = json.loads(meta_path.read_text())
+            except (OSError, ValueError):
+                metadata = {}
+        else:
+            metadata = {}
+    candidates = [
+        ((metadata.get("target") or {}).get("duration_seconds")),
+        metadata.get("duration_seconds"),
+    ]
+    spec_path = pdir / "video_spec.json"
+    if spec_path.is_file():
+        try:
+            candidates.append(json.loads(spec_path.read_text()).get("duration_seconds"))
+        except (OSError, ValueError):
+            pass
+    for value in candidates:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return {"seconds": round(float(value), 3), "source": RUNTIME_FROM_TARGET}
+    return {"seconds": None, "source": RUNTIME_UNKNOWN}
+
+
+# --------------------------------------------------------------------------
+# titles: a headline, not a spec sheet
+# --------------------------------------------------------------------------
+
+# "The Science of Roast | How Coffee Beans Change | 6 Minutes" was the house
+# style, and it is three separate mistakes: a runtime typed into text that no
+# render is checked against, pipes that read as a filename, and a qualifier
+# nobody searches for. A title is a headline. The runtime is already known -
+# see runtime() - and does not need restating in prose where it can rot.
+_RUNTIME_UNITS = (r"h|hr|hrs|hour|hours|m|min|mins|minute|minutes"
+                  r"|s|sec|secs|second|seconds")
+_RUNTIME_CLAIM = re.compile(rf"\b\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?",
+                            re.IGNORECASE)
+# A runtime in brackets is always an annotation, wherever it sits.
+_RUNTIME_BRACKETED = re.compile(
+    rf"[([{{]\s*\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?\s*[)\]}}]",
+    re.IGNORECASE)
+# A tail or head that is nothing but a runtime, with its separator.
+_RUNTIME_TAIL = re.compile(
+    rf"[\s,:;\-–—]+\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?\s*$",
+    re.IGNORECASE)
+_LEADS_WITH_CONNECTIVE = re.compile(
+    r"^(?:of|and|or|for|to|in|on|with|the|a|an)\b", re.IGNORECASE)
+
+
+def natural_title(text, fallback=""):
+    """A human headline: no pipe-separated segments, no runtime claim.
+
+    Applied wherever a title is written rather than only where it is shown,
+    so the claim never reaches metadata, a package or YouTube in the first
+    place. Three passes, narrowest first:
+
+    1. Keep the leading pipe segment. A title arriving as
+       "Main | Qualifier | Length" from an older project or a model that
+       ignored its instructions has its headline in that first segment; the
+       rest is padding.
+    2. Drop a bracketed runtime anywhere - "(10 Hours)" is an annotation
+       whatever it is attached to.
+    3. Drop a runtime that is the whole head or the whole tail.
+
+    Deliberately conservative about embedded runtimes: "10 Hours of Brown
+    Noise" *is* the headline for an ambient video, and cutting the number out
+    of the middle of a sentence leaves "of Brown Noise". A title whose
+    grammar depends on its number keeps it; what is forbidden is a runtime
+    bolted on as a separate claim. Returns ``fallback`` if nothing survives.
+    """
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return fallback
+    segments = [s.strip() for s in re.split(r"\s*[|·•]\s*", raw) if s.strip()]
+    # A segment that is only a runtime carries nothing else: dropped whole
+    # rather than left as an empty fragment.
+    segments = [s for s in segments if _RUNTIME_CLAIM.sub("", s).strip(" ,.-–—")]
+    head = segments[0] if segments else ""
+    head = _RUNTIME_BRACKETED.sub(" ", head)
+    head = _RUNTIME_TAIL.sub("", head)
+    stripped = _RUNTIME_CLAIM.sub("", head, count=1).strip(" ,.-–—:")
+    # Only take the leading-runtime cut when a real headline is left behind,
+    # not a dangling preposition.
+    if stripped and not _LEADS_WITH_CONNECTIVE.match(stripped):
+        head = stripped
+    head = " ".join(head.split()).strip(" ,.-–—:")
+    return head or fallback
 
 
 def produce_uses_scenes(video_id, metadata):

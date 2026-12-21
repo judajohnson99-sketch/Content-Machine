@@ -13,6 +13,8 @@ const TONES: Record<string, Tone> = {
   OK: "success",
 
   NEEDS_ATTENTION: "warning",
+  REVISING: "warning",
+  WAITING_FOR_WORKER: "warning",
   STALE: "warning",
   RETRY_WAIT: "warning",
   WAITING_FOR_GPU_WORKER: "warning",
@@ -23,6 +25,7 @@ const TONES: Record<string, Tone> = {
   CANCELLED: "neutral",
 
   RUNNING: "info",
+  WORKING: "info",
   QUEUED: "info",
   CLAIMED: "info",
   SUBMITTED: "info",
@@ -67,6 +70,24 @@ export function humanizeStatus(status: string): string {
 
 // Short operator-facing labels for the GPU/depicted-imagery states the
 // domain layer reports. The raw state stays available in tooltips.
+// The one production state machine, in operator language. Keyed by
+// scripts.project.PRODUCTION_STATES; the raw constant stays in the badge's
+// title and data-status attribute.
+export const PRODUCTION_STATE_LABELS: Record<string, string> = {
+  WORKING: "Working",
+  APPROVED: "Approved",
+  REVISING: "Revision pending",
+  NEEDS_ATTENTION: "Needs you",
+  READY_FOR_REVIEW: "Ready for review",
+  WAITING_FOR_WORKER: "Waiting for the GPU",
+  FAILED: "Failed",
+  DRAFT: "Draft",
+};
+
+export function productionStateLabel(state: string): string {
+  return PRODUCTION_STATE_LABELS[state] ?? humanizeStatus(state);
+}
+
 export const GPU_STATE_LABELS: Record<string, string> = {
   worker_ready: "GPU ready",
   worker_busy: "GPU rendering",

@@ -83,9 +83,18 @@ export interface ResearchInfluence {
   findings_researched_utc: string | null;
   decisions: ResearchDecision[];
   applied: Record<string, unknown>;
-  suggested_not_applied: string[];
+  /** Every directive the build did not take, each with the reason it did
+   *  not (scripts.project._unapplied_reason). A reason is mandatory: a
+   *  finding dropped silently is indistinguishable from one never made. */
+  suggested_not_applied: UnappliedDirective[];
   scene_count: number | null;
   timeline_seconds: number | null;
+}
+
+export interface UnappliedDirective {
+  parameter: string;
+  value: unknown;
+  reason: string;
 }
 
 // scripts/creative_profile.py: niche, format and creative style.

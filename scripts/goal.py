@@ -145,7 +145,7 @@ This studio can actually do the following, and nothing else:
 - it cannot licence or buy music, and cannot film or record anything
 
 Return a JSON object with exactly these keys:
-- "title_pattern": a working title in the house style "Main Title | Qualifier | Length"
+- "title_pattern": a working title written as one natural headline a person would click. No pipe or bullet separators, no "Main Title | Qualifier" segments, and no runtime in it - the studio knows how long the video is and states it from the timeline, so a length typed into the title can only go stale or lie.
 - "tagline": one short line describing the experience
 - "niche": a short lowercase_snake_case niche key naming the audience's interest, e.g. coffee_brewing, focus_study, retro_gaming_history, adult_sleep
 - "content_format": one sentence describing what the video actually is (its format: e.g. narrated explainer, long-form ambient loop, top-ten countdown)
@@ -205,7 +205,14 @@ def sanitize_plan(raw, goal, minutes=None):
         # how the script is distributed, so it has to agree.
         shape = "narrated_story"
 
-    title = _one_line(raw.get("title_pattern"), goal[:70])
+    # The prompt asks for a natural headline; this is what makes it true
+    # regardless of what came back. Imported inside the function because
+    # project.py imports this module, and the normalizer lives there with the
+    # rest of the domain's one implementation of each rule.
+    import project as project_mod
+    title = project_mod.natural_title(
+        _one_line(raw.get("title_pattern")),
+        fallback=project_mod.natural_title(goal[:70], fallback=goal[:70]))
     minutes = minutes or requested_minutes(goal)
 
     plan = {

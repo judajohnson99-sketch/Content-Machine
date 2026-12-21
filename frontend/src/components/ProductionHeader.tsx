@@ -6,7 +6,7 @@ import type { ProjectAssets } from "../types/assets";
 import type { ProjectDetail, StatusReport } from "../types/project";
 import { nextAction, type ProductionProgress, type Step, type StepId } from "../lib/projectPhase";
 import { fileUrl } from "../api/assets";
-import { StatusBadge } from "./StatusBadge";
+import { ProductionStateBadge } from "./StatusBadge";
 import { StageActionButton } from "./StageActionButton";
 import { Button } from "./ui/Button";
 import { ArchiveIcon, ArrowLeftIcon, CheckIcon, FilmIcon } from "./ui/icons";
@@ -48,9 +48,18 @@ export function ProductionHeader({
   });
   const still = assets?.thumbnails[0] ?? assets?.images[0] ?? null;
   const niche = project?.experiment?.niche?.replace(/_/g, " ");
-  const durationSeconds = assets?.storyboard?.timeline_seconds ?? assets?.audio?.seconds ?? project?.duration_seconds ?? null;
+  // One number, from the server's one runtime rule (scripts.project.runtime):
+  // the timeline when a shot plan exists, the target until then. This used to
+  // be a three-deep ?? chain over the storyboard, the audio track and
+  // metadata, which is how a header and a title came to disagree.
+  const durationSeconds = status?.runtime_seconds ?? null;
   const revision = project?.revisions?.length ?? 0;
-  const approved = project?.publish?.approved_by_human === true;
+  // One status, from one state machine. "Working" is a state in it, so a run
+  // in flight is not a second, competing badge.
+  const state = progress.busy ? "WORKING" : status?.state;
+  const stateReason = progress.busy
+    ? "a stage is running on this production now"
+    : status?.state_reason;
 
   return (
     <section className={styles.header} aria-label="Production overview">
@@ -100,11 +109,16 @@ export function ProductionHeader({
           </p>
           <h1 className={styles.title}>{project?.selected_title || videoId}</h1>
           <p className={styles.facts}>
-            {approved ? <StatusBadge status="APPROVED" /> : status ? <StatusBadge status={status.verdict} /> : null}
-            {durationSeconds ? <span>{formatMinutes(durationSeconds)}</span> : null}
+            {state ? <ProductionStateBadge state={state} /> : null}
+            {durationSeconds ? (
+              <span title={`runtime from the ${status?.runtime_source ?? "timeline"}`}>
+                {formatMinutes(durationSeconds)}
+              </span>
+            ) : null}
             {assets?.storyboard ? <span>{assets.storyboard.scene_count} shots</span> : null}
             {assets?.images.length ? <span>{assets.images.length} images</span> : null}
           </p>
+          {stateReason && <p className={styles.stateReason}>{stateReason}</p>}
         </div>
 
         <div className={styles.next}>
@@ -144,7 +158,11 @@ export function ProductionHeader({
         <div className={styles.technicalBody}>
           <span>{videoId}</span>
           {project?.experiment?.concept_id && <span>concept: {project.experiment.concept_id}</span>}
-          {status && <span>verdict: {status.verdict}</span>}
+          {status?.state && <span>state: {status.state}</span>}
+          {status && <span>gate verdict: {status.verdict}</span>}
+          {status?.runtime_seconds != null && (
+            <span>runtime: {status.runtime_seconds}s from {status.runtime_source}</span>
+          )}
           {status?.stale && <span>recorded: {status.recorded} (stale)</span>}
           {status?.digest_state && <span>digest: {status.digest_state}</span>}
         </div>

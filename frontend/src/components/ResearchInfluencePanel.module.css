@@ -81,3 +81,39 @@
 .outcome {
   color: var(--text-secondary);
 }
+
+/* A directive the build did not take, and why. The reason is the point of
+   the block, so it gets the readable colour and the value stays secondary. */
+.notAppliedHead {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.notAppliedList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.notAppliedList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.notAppliedList .reason,
+.notAppliedReason {
+  flex: 1 1 100%;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.notAppliedReason {
+  margin-top: var(--space-1);
+}

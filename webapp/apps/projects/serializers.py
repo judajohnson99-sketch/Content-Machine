@@ -13,6 +13,9 @@ class ProjectSummarySerializer(serializers.Serializer):
     created_utc = serializers.CharField(allow_null=True)
     archived = serializers.BooleanField(default=False)
     preview_image = serializers.CharField(allow_null=True, required=False)
+    # The one runtime, from the timeline when there is one (project.runtime()).
+    runtime_seconds = serializers.FloatField(allow_null=True, required=False)
+    runtime_source = serializers.CharField(allow_null=True, required=False)
 
 
 class ProjectArchiveSerializer(serializers.Serializer):
@@ -45,6 +48,12 @@ class StatusReportSerializer(serializers.Serializer):
     # quality.summary(): whether a perceptual assessment exists, its verdict
     # and whether it still describes the render on disk.
     quality = serializers.DictField(allow_null=True)
+    # The one state machine (project.PRODUCTION_STATES) and its one-line
+    # reason. `verdict` remains the gate's narrower answer behind it.
+    state = serializers.CharField(required=False)
+    state_reason = serializers.CharField(required=False, allow_blank=True)
+    runtime_seconds = serializers.FloatField(allow_null=True, required=False)
+    runtime_source = serializers.CharField(allow_null=True, required=False)
 
 
 class SeedReferenceSerializer(serializers.Serializer):
