@@ -29,6 +29,8 @@ jobs/
 # Format-intelligence profiles and cached subject research: derived,
 # regenerable from research.py / subject_research.py.
 research/
+# Provider errors, spend estimates and service logs: local state.
+.runtime/
 *.log
 
 # Derived knowledge-graph output at any depth: the code graph at the repo root
@@ -61,3 +63,6 @@ archive-*/
 SYNC_TEST.txt
 # Local browser-QA captures (Playwright screenshots)
 qa/
+
+# ./dashboard server logs.
+/.dashboard/

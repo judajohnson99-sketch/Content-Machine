@@ -59,3 +59,15 @@ class ReviewDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=DECISION_CHOICES)
     notes = serializers.CharField(allow_blank=True)
     gate_digest = serializers.CharField()
+
+
+class RevisionRequestSerializer(serializers.Serializer):
+    """POST .../revisions/ body: reject with notes and start the next cut.
+    The feedback is required - a revision with nothing to address is just a
+    re-render, and the Produce button already does that."""
+    feedback = serializers.CharField(allow_blank=False, max_length=4000)
+    # Empty means "decide from my notes" (scripts.project.infer_revision_areas).
+    areas = serializers.ListField(child=serializers.CharField(), allow_empty=True,
+                                  required=False, default=list)
+    expected_digest = serializers.CharField()
+    client_request_id = serializers.UUIDField(required=False)

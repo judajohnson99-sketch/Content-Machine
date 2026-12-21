@@ -1,12 +1,13 @@
 .button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  font-weight: var(--weight-semibold);
-  letter-spacing: 0.005em;
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.003em;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -19,15 +20,15 @@
 }
 
 .button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.99);
 }
 
 .button:disabled {
-  opacity: 0.5;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
-/* Sizes - every target is at least 32px tall, 40px for the default */
+/* Sizes - every target is at least 32px tall, 38px for the default */
 .sm {
   min-height: 32px;
   padding: 0 var(--space-3);
@@ -35,39 +36,40 @@
 }
 
 .md {
-  min-height: 40px;
+  min-height: 38px;
   padding: 0 var(--space-4);
   font-size: var(--text-base);
 }
 
 .lg {
   min-height: 46px;
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-6);
   font-size: var(--text-md);
   border-radius: var(--radius-md);
 }
 
-/* Variants */
+/* Primary is ivory: the one bright object on a dark page is the next move. */
 .primary {
   background: var(--grad-accent);
   color: var(--text-on-accent);
   border-color: var(--hairline-light);
-  box-shadow: var(--glow-accent-sm), var(--sheen);
+  box-shadow: var(--sheen), var(--shadow-sm);
+  font-weight: var(--weight-semibold);
 }
 
 .primary:hover:not(:disabled) {
   background: var(--grad-accent-hover);
-  box-shadow: var(--glow-accent-md), var(--sheen-strong);
+  box-shadow: var(--sheen-strong), var(--glow-accent-sm);
 }
 
 .secondary {
-  background: var(--bg-surface-raised);
+  background: var(--tint-2);
   color: var(--text-primary);
   border-color: var(--border-default);
 }
 
 .secondary:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
+  background: var(--tint-3);
   border-color: var(--border-strong);
 }
 

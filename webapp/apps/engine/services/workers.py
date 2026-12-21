@@ -21,9 +21,16 @@ def readiness():
 
 
 def list_jobs(project_id=None):
-    """Remote GPU jobs as job_view() dicts, newest first."""
+    """Remote GPU jobs as job_view() dicts, newest first.
+
+    ``recover_due()`` first: it is scripts.worker's own recovery, actor
+    "control-plane", and the dashboard is often the only thing looking while
+    the workstation is off. Reading the queue is how an abandoned lease gets
+    returned to it - the web layer still decides nothing.
+    """
     if project_id:
         return worker.jobs_for_project(project_id)
+    worker.recover_due()
     now = time.time()
     workers = worker.load_workers()
     views = [worker.job_view(job, workers, now) for job in worker.load_jobs()]

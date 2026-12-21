@@ -662,11 +662,35 @@ def cmd_refresh(args):
         return 1
 
 
-def _refresh(graphify, args):
-    extract = [graphify, "extract", str(VAULT), "--backend", args.backend]
+# Semantic extraction sends the changed notes to the LLM in chunks. graphify's
+# default chunk is ~60k tokens with a 600 s per-request timeout, which a
+# subscription CLI backend (claude-cli) or a local model cannot reliably
+# answer in time - the refresh then times out half-way, leaving graph.json
+# newer than the report. Small chunks, one at a time, with a generous
+# timeout finish; and a failed pass is retried once with half the chunk, the
+# already-extracted chunks being cached, so a retry costs only what failed.
+SEMANTIC_TOKEN_BUDGET = int(os.environ.get("GRAPHIFY_TOKEN_BUDGET", "12000"))
+SEMANTIC_API_TIMEOUT = int(os.environ.get("GRAPHIFY_API_TIMEOUT", "900"))
+_SLOW_BACKENDS = {"claude-cli", "ollama"}
+
+
+def _extract_argv(graphify, args, budget):
+    argv = [graphify, "extract", str(VAULT), "--backend", args.backend,
+            "--token-budget", str(budget), "--api-timeout", str(SEMANTIC_API_TIMEOUT)]
+    if args.backend in _SLOW_BACKENDS:
+        argv += ["--max-concurrency", "1"]
     if args.force:
-        extract.append("--force")
-    rc = _run(extract)
+        argv.append("--force")
+    return argv
+
+
+def _refresh(graphify, args):
+    budget = SEMANTIC_TOKEN_BUDGET
+    rc = _run(_extract_argv(graphify, args, budget))
+    if rc != 0 and budget > 4000:
+        log.warning("extraction failed (exit %d); retrying once with %d-token chunks",
+                    rc, budget // 2)
+        rc = _run(_extract_argv(graphify, args, budget // 2))
     if rc != 0:
         log.error("extraction failed (exit %d); the previous graph is untouched", rc)
         return rc

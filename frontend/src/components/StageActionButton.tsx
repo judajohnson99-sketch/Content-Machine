@@ -12,6 +12,8 @@ interface Props {
   stage: StageName;
   label: string;
   params?: Record<string, unknown>;
+  variant?: "primary" | "secondary" | "ghost";
+  size?: "sm" | "md" | "lg";
   disabled?: boolean;
   disabledReason?: string;
 }
@@ -21,7 +23,7 @@ interface Props {
 // reports what the API said. It never decides whether an action is valid;
 // that is scripts.project's job, surfaced through the PipelineRun the
 // backend returns (or, for a 409, apps.engine.exceptions.ProjectBusy).
-export function StageActionButton({ videoId, stage, label, params, disabled, disabledReason }: Props) {
+export function StageActionButton({ videoId, stage, label, params, disabled, disabledReason, variant = "primary", size = "sm" }: Props) {
   const queryClient = useQueryClient();
   const [notice, setNotice] = useState<{ kind: "busy" | "error"; message: string } | null>(null);
 
@@ -56,8 +58,8 @@ export function StageActionButton({ videoId, stage, label, params, disabled, dis
   return (
     <div className={styles.wrap}>
       <Button
-        variant="primary"
-        size="sm"
+        variant={variant}
+        size={size}
         onClick={() => {
           setNotice(null);
           mutation.mutate();

@@ -6,6 +6,8 @@ from unittest.mock import patch
 import pytest
 from rest_framework.test import APIClient
 
+import scripts.contract as contract
+
 
 @pytest.fixture
 def owner(django_user_model):
@@ -162,3 +164,26 @@ class TestGpuJobAssetSaveView:
     def test_unauthenticated_request_is_rejected(self):
         response = APIClient().post("/api/v1/system/gpu-jobs/abc/assets/0/save/", {}, format="json")
         assert response.status_code == 403
+
+
+@pytest.mark.django_db
+class TestContractView:
+    """The contract is served verbatim and needs an authenticated session."""
+
+    def test_an_anonymous_request_is_refused(self):
+        assert APIClient().get("/api/v1/system/contract/").status_code in (401, 403)
+
+    def test_it_serves_the_versioned_document(self, client):
+        response = client.get("/api/v1/system/contract/")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["contract_version"] == contract.CONTRACT_VERSION
+        assert body["product"] == "content-machine"
+        assert body["independent"] is True
+        assert any(op["id"] == "project.produce" for op in body["operations"])
+        assert "capabilities" in body
+
+    def test_static_drops_host_capabilities(self, client):
+        body = client.get("/api/v1/system/contract/?static=1").json()
+        assert "capabilities" not in body
+        assert body["operations"]

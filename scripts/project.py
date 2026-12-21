@@ -58,6 +58,8 @@ import storyboard as storyboard_mod  # noqa: E402
 import subject_research  # noqa: E402
 import visual_assets as visual_assets_mod  # noqa: E402
 import visual_direction  # noqa: E402
+import youtube_intel  # noqa: E402
+import creative_profile  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 log = logging.getLogger("project")
@@ -228,8 +230,11 @@ def build_metadata(video_id, title, concept, audience, duration, resolution, fps
         "audience": audience or "",
         "hypothesis": "",
         "visual_style": "",
-        "title_candidates": [title] if title else [],
-        "selected_title": title or PLACEHOLDER_TITLE,
+        # Normalised on the way in, not on the way out: a runtime or a pipe
+        # chain typed on the command line would otherwise be the one title
+        # that never passes through the creative stage's repair.
+        "title_candidates": [natural_title(title)] if natural_title(title) else [],
+        "selected_title": natural_title(title, fallback=PLACEHOLDER_TITLE),
         "description": "",
         "tags": [],
         "scenes": [],
@@ -780,7 +785,7 @@ def build_kdenlive_project(video_id, *, render_output=True):
         local_audio, audio_method = ingest(audio_source, editable_media)
         audio_clip = kdenlive_mod.Clip(
             path=local_audio, start_frame=0,
-            duration_frames=total_frames, track="audio", label="Dreamdrip music",
+            duration_frames=total_frames, track="audio", label="Soundtrack",
             gain_db=float(audio_spec.get("gain_db") or 0.0),
             fade_in_frames=round(float(audio_spec.get("fade_in_seconds") or 0) * spec["fps"]),
             fade_out_frames=round(float(audio_spec.get("fade_out_seconds") or 0) * spec["fps"]),
@@ -979,20 +984,82 @@ def run_editable(video_id, render=False):
 DELETION_LEDGER = PROJECTS_DIR / "deleted-projects.log"
 
 
-def delete_project(video_id, actor, reason=""):
-    """Permanently remove a production and the artefacts that only it owns.
+def _within(path, root):
+    try:
+        Path(path).resolve().relative_to(root)
+        return True
+    except (ValueError, OSError):
+        return False
 
-    Refuses a published project outright: an upload that exists in the world
-    cannot be made not to have happened by deleting the folder that explains
-    it. Everything else goes - the project directory, its research brief,
-    findings and directives, and the concept derived for it - and a line
-    naming what was removed, by whom and why is appended to the ledger.
+
+def _library_copies_inside(pdir, catalog=None):
+    """Library assets that have a copy on this host inside the project.
+
+    Staged owner media is hardlinked in, so removing the project's link
+    leaves the original alone. A catalog *location* inside the project is
+    different: it may be the only copy the library has, and deleting the
+    production must not quietly take a library asset with it.
+    """
+    catalog = catalog or media_mod.DEFAULT_CATALOG
+    data = media_mod.load(catalog)
+    root = Path(pdir).resolve()
+    host = media_mod.host_id()
+    found = []
+    for asset in data["assets"].values():
+        here = [loc for loc in asset.get("locations") or [] if loc.get("host_id") == host]
+        inside = [loc["path"] for loc in here if _within(loc["path"], root)]
+        if not inside:
+            continue
+        elsewhere = any(Path(loc["path"]).is_file() for loc in here
+                        if loc["path"] not in inside)
+        found.append({"asset_id": asset["id"],
+                      "description": asset.get("description") or "",
+                      "paths": inside, "other_copy": elsewhere})
+    return found
+
+
+def _rescue_library_copies(pdir, rescues, catalog=None):
+    """Move library assets whose only copy is inside ``pdir`` into the
+    library's own object store, and drop locations that are about to vanish."""
+    catalog = catalog or media_mod.DEFAULT_CATALOG
+    if not rescues:
+        return []
+    store = Path(catalog).parent / "objects"
+    moved = []
+    with media_mod.catalog_lock(catalog):
+        data = media_mod.load(catalog)
+        for item in rescues:
+            asset = data["assets"].get(item["asset_id"])
+            if asset is None:
+                continue
+            locations = [loc for loc in asset.get("locations") or []
+                         if loc["path"] not in item["paths"]]
+            if not item["other_copy"]:
+                source = next((Path(p) for p in item["paths"] if Path(p).is_file()), None)
+                if source is not None:
+                    store.mkdir(parents=True, exist_ok=True)
+                    target = store / f"{asset['id']}{source.suffix.lower()}"
+                    if not target.exists():
+                        shutil.copy2(source, target)
+                    if media_mod.digest(target) == asset["id"]:
+                        locations.append({"host_id": media_mod.host_id(), "path": str(target)})
+                        moved.append(str(target.relative_to(ROOT)) if _within(target, ROOT.resolve())
+                                     else str(target))
+            asset["locations"] = locations
+        media_mod.atomic_json(catalog, data)
+    return moved
+
+
+def deletion_plan(video_id, catalog=None):
+    """What deleting this production would remove, keep and cancel.
+
+    The one answer behind both the confirmation dialog and ``delete_project``,
+    so what a person agreed to is what happens. ``refusals`` non-empty means
+    it cannot be deleted now, and each says why.
     """
     pdir = project_dir(video_id)
-    if not pdir.is_dir():
+    if not (pdir / "metadata.json").is_file() and not pdir.is_dir():
         raise ProjectError([f"no such project: {video_id}"])
-    if not actor:
-        raise ProjectError(["deletion needs a named actor"])
     metadata = {}
     metadata_path = pdir / "metadata.json"
     if metadata_path.is_file():
@@ -1000,35 +1067,131 @@ def delete_project(video_id, actor, reason=""):
             metadata = json.loads(metadata_path.read_text())
         except (json.JSONDecodeError, OSError):
             metadata = {}
+
+    refusals = []
     if ((metadata.get("publish") or {}).get("published")
             or (metadata.get("status") or {}).get("overall") == "PUBLISHED"):
-        raise ProjectError([
+        refusals.append(
             f"{video_id} has been published; its record is not deletable from "
-            f"here. Unpublish it first if that is really what you mean."])
+            f"here. Unpublish it first if that is really what you mean.")
 
-    removed = [str(pdir.relative_to(ROOT))]
+    remove = [str(pdir.relative_to(ROOT))]
+    for path in (research.brief_path(video_id), research.findings_path(video_id),
+                 research.directives_path(video_id),
+                 ROOT / "research" / "subjects" / f"{video_id}.json"):
+        if path.is_file():
+            remove.append(str(path.relative_to(ROOT)))
+
+    keep = []
     concept_id = (metadata.get("experiment") or {}).get("concept_id")
-    extras = [research.brief_path(video_id), research.findings_path(video_id),
-              research.directives_path(video_id),
-              ROOT / "research" / "subjects" / f"{video_id}.json"]
     if concept_id and goal_mod.load_derived_concept(concept_id) is not None:
-        extras.append(goal_mod.derived_path(concept_id))
-    shutil.rmtree(pdir)
-    for path in extras:
+        sharers = sorted(
+            other.parent.name for other in PROJECTS_DIR.glob("*/metadata.json")
+            if other.parent.name != video_id and _concept_of(other) == concept_id)
+        if sharers:
+            keep.append({"path": str(goal_mod.derived_path(concept_id).relative_to(ROOT)),
+                         "why": f"concept {concept_id} is also used by {', '.join(sharers)}"})
+        else:
+            remove.append(str(goal_mod.derived_path(concept_id).relative_to(ROOT)))
+
+    selection = ownermedia_mod.selection_of(metadata)
+    staged = [e for role in ownermedia_mod.ROLES for e in selection[role]]
+    if staged:
+        keep.append({"path": "library",
+                     "why": f"{len(staged)} item(s) of your own media chosen for this "
+                            "production stay in the library; only the production's "
+                            "links to them are removed"})
+    try:
+        rescues = _library_copies_inside(pdir, catalog)
+    except media_mod.MediaError as e:
+        # Fail closed: without the catalog nothing can say whether a library
+        # asset lives only in here.
+        rescues = []
+        refusals.append(f"the media library could not be read ({e}), so library "
+                        "media inside this production cannot be protected")
+    for item in rescues:
+        keep.append({"path": item["paths"][0],
+                     "why": (f"library asset {item['description'] or item['asset_id'][:12]} "
+                             + ("has another copy, which the library keeps"
+                                if item["other_copy"] else
+                                "is moved into the library before the production goes"))})
+
+    import worker
+    open_jobs = [j["job_id"] for j in worker.jobs_for_project(video_id)
+                 if j.get("state") not in worker.TERMINAL]
+    return {
+        "video_id": video_id,
+        "title": metadata.get("selected_title"),
+        "deletable": not refusals,
+        "refusals": refusals,
+        "remove": remove,
+        "keep": keep,
+        "cancel_jobs": open_jobs,
+        "rescue": rescues,
+    }
+
+
+def _concept_of(metadata_path):
+    try:
+        return (json.loads(Path(metadata_path).read_text()).get("experiment") or {}).get("concept_id")
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def delete_project(video_id, actor, reason="", catalog=None):
+    """Permanently remove a production and the artefacts that only it owns.
+
+    Refuses a published project outright: an upload that exists in the world
+    cannot be made not to have happened by deleting the folder that explains
+    it. Shared things are protected rather than swept up: a derived concept
+    another production still uses is kept, the owner's library media is
+    never touched (staged copies are hardlinks), and a library asset whose
+    only copy lives inside the project is moved into the library first.
+    Image jobs still queued for the production are cancelled, so a worker
+    cannot write into a folder that no longer exists. A line naming what was
+    removed and kept, by whom and why, is appended to the ledger.
+    """
+    if not actor:
+        raise ProjectError(["deletion needs a named actor"])
+    plan = deletion_plan(video_id, catalog)
+    if plan["refusals"]:
+        raise ProjectError(plan["refusals"])
+    pdir = project_dir(video_id)
+
+    # Under the project lock, so a run still writing into the directory makes
+    # this a clear "busy" refusal rather than a half-deleted production.
+    with project_lock(video_id):
+        import worker
+        cancelled = []
+        for job_id in plan["cancel_jobs"]:
+            try:
+                worker.cancel(job_id, actor=actor, reason=f"production {video_id} deleted")
+                cancelled.append(job_id)
+            except worker.WorkerError as e:
+                log.warning("Could not cancel job %s: %s", job_id, e)
+        rescued = _rescue_library_copies(pdir, plan["rescue"], catalog)
+        shutil.rmtree(pdir)
+    removed = [plan["remove"][0]]
+    for relative in plan["remove"][1:]:
+        path = ROOT / relative
         if path.is_file():
             path.unlink()
-            removed.append(str(path.relative_to(ROOT)))
+            removed.append(relative)
 
+    entry = {
+        "utc": utc_now(), "video_id": video_id, "actor": actor,
+        "reason": reason, "removed": removed,
+        "kept": [k["path"] for k in plan["keep"]],
+        "rescued_to_library": rescued, "cancelled_jobs": cancelled,
+        "title": plan["title"],
+    }
     DELETION_LEDGER.parent.mkdir(parents=True, exist_ok=True)
     with open(DELETION_LEDGER, "a") as ledger:
-        ledger.write(json.dumps({
-            "utc": utc_now(), "video_id": video_id, "actor": actor,
-            "reason": reason, "removed": removed,
-            "title": metadata.get("selected_title"),
-        }) + "\n")
+        ledger.write(json.dumps(entry) + "\n")
     log.info("Deleted %s (%d path(s)) on behalf of %s", video_id, len(removed), actor)
-    return {"video_id": video_id, "removed": removed, "actor": actor,
-            "reason": reason, "deleted_utc": utc_now()}
+    return {"video_id": video_id, "removed": removed, "kept": plan["keep"],
+            "rescued_to_library": rescued, "cancelled_jobs": cancelled,
+            "actor": actor, "reason": reason, "deleted_utc": entry["utc"]}
 
 
 def cmd_kdenlive(args):
@@ -1175,23 +1338,37 @@ def cmd_validate(args):
 # run
 # --------------------------------------------------------------------------
 
-def run_research(video_id, concept_id=None, force=False):
-    """Subject research and brief-driven competitor research for one video,
-    each cached once.
+def run_research(video_id, concept_id=None, force=False, question=None):
+    """Subject research and brief-driven audience/format research for one
+    video, each cached once. Required for every production.
 
-    Two independent artifacts, with different failure contracts:
+    Two artifacts, both fail-closed:
 
-    - Subject research (facts a narration script may state) is required and
-      fails closed for concepts flagged ``requires_subject_research`` - a
-      no-op otherwise, so niches with no factual claims never pay for it.
-    - Competitor/format research is optional and additive: driven by the
-      project's own research brief (``research.load_brief``), which most
-      projects will not have, and by a configured search provider, which
-      this build may not have either. Neither absence is a stage failure -
-      only a search that was actually attempted and came back too thin to
-      say anything sourced is. ``creative`` picks up whatever exists here
-      through ``research.load_brief``/``load_findings``; it never re-runs
-      this stage itself.
+    - Audience/format research (what competing videos do: length, pacing,
+      sound, presentation) runs for every production. A project with no
+      brief gets one written from its concept (``research.brief_from_concept``),
+      and a search that cannot be performed - no provider, every provider
+      down, too little sourced - fails the stage with that reason. "Nobody
+      could research it" is reported, never recorded as "it needed none".
+    - Subject research (facts a narration script may state) runs as well for
+      concepts flagged ``requires_subject_research``.
+
+    ``question`` is research on demand: after the sweep, one question the
+    creator asked is searched and its sourced answers join the findings, and
+    the production directives are re-derived so the answer can change the
+    build. A YouTube link in place of a question is studied directly
+    (``youtube_intel.analyze_reference``). ``creative`` reads whatever exists
+    here; it never re-runs this.
+
+    Competitor intelligence (``youtube_intel``) runs beside the sweep
+    whenever a YouTube key is configured: measured statistics, thumbnail
+    pixels and aggregated audience comments, filed as findings that keep
+    their basis. Its outcome is recorded in ``status.youtube_intelligence``
+    either way, so "it did not run" is visible rather than silent.
+
+    A production with no concept gets one adopted from its own details
+    (``creative_profile.ensure_concept``); only a production that says
+    nothing about itself fails, asking the creator to name its niche.
     """
     with project_lock(video_id):
         pdir = project_dir(video_id)
@@ -1201,84 +1378,209 @@ def run_research(video_id, concept_id=None, force=False):
             return StageResult(False, 1, f"not a project: {video_id}")
 
         metadata = json.loads(metadata_path.read_text())
+        status = metadata.setdefault("status", {})
+
+        def fail(key, message):
+            status[key] = "FAILED"
+            status["research_error"] = message
+            save_metadata(pdir, metadata)
+            log.error("Research failed: %s", message)
+            return StageResult(False, 1, f"research failed: {message}")
+
+        notes = []
         concept_id = concept_id or (metadata.get("experiment") or {}).get("concept_id")
         concept = _load_concept(concept_id) if concept_id else None
         if concept is None:
-            log.error(
-                "No concept linked (pass --concept-id or set "
-                "metadata.experiment.concept_id).")
-            return StageResult(False, 1, "no concept linked")
+            try:
+                concept = creative_profile.ensure_concept(video_id)
+            except creative_profile.ProfileError as e:
+                return fail("competitor_research", str(e))
+            concept_id = concept["id"]
+            # Adoption linked the concept in metadata.json; continue from that.
+            metadata = json.loads(metadata_path.read_text())
+            status = metadata.setdefault("status", {})
+            log.info("No concept was linked; adopted one from this production's "
+                     "own details (niche %s)", concept["niche"])
+            notes.append(f"concept adopted from the production (niche {concept['niche']})")
 
-        notes = []
+        pending = metadata.get("profile_pending") or {}
+        if pending.get("force_research"):
+            log.info("The creative profile changed (%s); researching again",
+                     ", ".join(pending.get("changed") or []))
+            force = True
         subject_artifact = None
         if concept.get("requires_subject_research"):
             try:
                 subject_artifact = subject_research.research_subject(
                     video_id, concept, force=force)
             except subject_research.SubjectResearchError as e:
-                log.error("Subject research failed closed: %s", e)
-                return StageResult(False, 1, str(e))
-            metadata.setdefault("status", {})["subject_research"] = "OK"
+                return fail("subject_research", str(e))
+            status["subject_research"] = "OK"
             log.info("Subject research: %d sourced fact(s) from %d source(s) via %s",
                      len(subject_artifact["facts"]), len(subject_artifact["sources"]),
                      subject_artifact["provider"])
             notes.append(f"{len(subject_artifact['facts'])} sourced fact(s)")
-        else:
-            log.info("%s does not require subject research; nothing to source", concept_id)
 
-        findings_artifact = None
         research_brief = research.load_brief(video_id)
-        if research_brief is not None:
-            explicit = _explicitly_requested_research(research_brief)
+        if research_brief is None:
             try:
-                findings_artifact = research.research_project(
-                    video_id, research_brief, force=force)
-                metadata.setdefault("status", {})["competitor_research"] = "OK"
-                log.info("Competitor research: %d finding(s) via %s; topics covered: %s",
-                         len(findings_artifact["findings"]), findings_artifact["provider"],
-                         ", ".join(findings_artifact.get("topics_covered") or []) or "none")
-                for topic in findings_artifact.get("topics_uncovered") or []:
-                    log.warning("No sourced findings for requested topic %r", topic)
-                notes.append(f"{len(findings_artifact['findings'])} research finding(s)")
-                # What the findings change about the build, derived now so
-                # the storyboard and audio stages read a decision rather
-                # than re-interpreting prose. Empty is a valid outcome.
-                spec_raw = json.loads((pdir / "video_spec.json").read_text())
-                directives = research.save_directives(
-                    video_id, research.production_directives(
-                        findings_artifact, brief=research_brief,
-                        target_seconds=spec_raw.get("duration_seconds")))
-                if directives["decisions"]:
-                    log.info("Research changes %d production parameter(s): %s",
-                             len(directives["decisions"]),
-                             ", ".join(f"{d['parameter']}={d['value']}"
-                                       for d in directives["decisions"]))
-                    notes.append(f"{len(directives['decisions'])} production directive(s)")
-                else:
-                    log.info("Findings say nothing that changes a production "
-                             "parameter; stage defaults stand.")
+                research_brief = research.save_brief(
+                    video_id, research.brief_from_concept(concept))
             except research.ResearchError as e:
-                if explicit:
-                    # The brief named something specific to study. Skipping
-                    # that quietly produces a video that looks researched
-                    # and is not, which is the failure this branch exists
-                    # to make impossible.
-                    metadata.setdefault("status", {})["competitor_research"] = "FAILED"
-                    save_metadata(pdir, metadata)
-                    log.error("Requested research could not be performed: %s", e)
-                    log.error("Named in the brief: %s", "; ".join(explicit))
-                    return StageResult(False, 1, f"requested research failed: {e}")
-                metadata.setdefault("status", {})["competitor_research"] = "SKIPPED"
-                log.warning("Competitor research skipped (not a stage failure): %s", e)
+                return fail("competitor_research", f"no research brief could be written: {e}")
+            log.info("No research brief yet; wrote one from concept %s", concept_id)
+            notes.append("research brief written from the concept")
 
+        explicit = _explicitly_requested_research(research_brief)
+        # The format sharpens the sweep's queries; carried in memory only.
+        run_brief = dict(research_brief, content_format=concept.get("content_format"))
+        sweep_error = None
+        try:
+            findings_artifact = research.research_project(
+                video_id, run_brief, force=force)
+        except research.ResearchError as e:
+            if explicit:
+                log.error("Named in the brief: %s", "; ".join(explicit))
+                return fail("competitor_research", f"{e}. {_research_setup_hint()}")
+            sweep_error = str(e)
+            findings_artifact = None
+
+        intel = _run_youtube_intelligence(video_id, run_brief, concept, status, force)
+        if intel is not None:
+            findings_artifact = research.merge_findings(
+                video_id, youtube_intel.findings_from(video_id, intel),
+                "youtube-intelligence", brief=run_brief,
+                extra={"intelligence": {"analyzed_utc": intel.get("analyzed_utc"),
+                                        "videos": len(intel.get("videos") or []),
+                                        "compared": intel.get("compared")}})
+            notes.append(f"competitor intelligence from {len(intel.get('videos') or [])} "
+                         "YouTube video(s)")
+        if findings_artifact is None:
+            reason = sweep_error or "no findings"
+            if status.get("youtube_intelligence_error"):
+                reason += f"; YouTube intelligence: {status['youtube_intelligence_error']}"
+            return fail("competitor_research", f"{reason}. {_research_setup_hint()}")
+        if sweep_error:
+            log.warning("Web research failed (%s); continuing on competitor "
+                        "intelligence alone", sweep_error)
+        log.info("Audience/format research: %d finding(s) via %s; topics covered: %s",
+                 len(findings_artifact["findings"]), findings_artifact["provider"],
+                 ", ".join(findings_artifact.get("topics_covered") or []) or "none")
+        for topic in findings_artifact.get("topics_uncovered") or []:
+            log.warning("No sourced findings for requested topic %r", topic)
+        if findings_artifact.get("reference_only"):
+            log.warning("Only background reference answered; nothing here says what "
+                        "competing videos do. %s", _research_setup_hint())
+        notes.append(f"{len(findings_artifact['findings'])} research finding(s) via "
+                     f"{findings_artifact['provider']}")
+
+        if question and youtube_intel.is_youtube_url(question):
+            link = question.strip()
+            try:
+                reference = youtube_intel.analyze_reference(video_id, link, force=force)
+            except youtube_intel.IntelError as e:
+                return fail("research_question", f"could not study {link}: {e}")
+            found = youtube_intel.findings_from(video_id, reference["patterns"], question=link)
+            asked = (findings_artifact.get("questions") or []) + [{
+                "question": link, "asked_utc": utc_now(),
+                "provider": "youtube-intelligence", "findings": len(found)}]
+            findings_artifact = research.merge_findings(
+                video_id, found, "youtube-intelligence", extra={"questions": asked})
+            log.info("Studied %s: %d measured finding(s)", link, len(found))
+            notes.append(f"{len(found)} finding(s) from the linked {reference['kind']}")
+        elif question:
+            try:
+                findings_artifact = research.research_question(
+                    video_id, question, force=force)
+            except research.ResearchError as e:
+                return fail("research_question", str(e))
+            asked = findings_artifact["questions"][-1]
+            log.info("Question %r: %d sourced answer(s) via %s",
+                     asked["question"], asked["findings"], asked["provider"])
+            notes.append(f"{asked['findings']} answer(s) to your question")
+
+        # What the findings change about the build, derived now so the
+        # storyboard and audio stages read a decision rather than
+        # re-interpreting prose. Empty is a valid outcome.
+        spec_raw = json.loads((pdir / "video_spec.json").read_text())
+        directives = research.save_directives(
+            video_id, research.production_directives(
+                findings_artifact, brief=research_brief,
+                target_seconds=spec_raw.get("duration_seconds")))
+        if directives["decisions"]:
+            log.info("Research changes %d production parameter(s): %s",
+                     len(directives["decisions"]),
+                     ", ".join(f"{d['parameter']}={d['value']}"
+                               for d in directives["decisions"]))
+            notes.append(f"{len(directives['decisions'])} production directive(s)")
+        else:
+            log.info("Findings say nothing that changes a production "
+                     "parameter; stage defaults stand.")
+
+        status["competitor_research"] = "OK"
+        status.pop("research_question", None)
+        status.pop("research_error", None)
+        if pending.get("force_research"):
+            pending["force_research"] = False
+            metadata["profile_pending"] = pending
+            if not pending.get("force_creative"):
+                metadata.pop("profile_pending", None)
         save_metadata(pdir, metadata)
-        if not notes:
-            return StageResult(
-                True, 0,
-                f"{concept_id} does not require subject research; no research brief to work from")
         log.info("Now run: ./content-machine creative %s", video_id)
         return StageResult(True, 0, "; ".join(notes),
                            {"artifact": subject_artifact, "findings": findings_artifact})
+
+
+def _run_youtube_intelligence(video_id, brief, concept, status, force):
+    """Competitor intelligence, or None - with the reason recorded either way."""
+    if not youtube_intel.enabled():
+        status["youtube_intelligence"] = "UNAVAILABLE"
+        status["youtube_intelligence_error"] = youtube_intel.unavailable_reason()
+        log.warning("YouTube intelligence skipped: %s", status["youtube_intelligence_error"])
+        return None
+    try:
+        intel = youtube_intel.analyze(video_id, brief, concept, force=force,
+                                      target_seconds=intended_seconds(video_id, concept))
+    except youtube_intel.IntelError as e:
+        status["youtube_intelligence"] = "FAILED"
+        status["youtube_intelligence_error"] = str(e)
+        log.warning("YouTube intelligence failed: %s", e)
+        return None
+    status["youtube_intelligence"] = "OK"
+    status.pop("youtube_intelligence_error", None)
+    log.info("YouTube intelligence: %d video(s), %d thumbnail(s) measured, %d "
+             "opportunit(ies)", len(intel.get("videos") or []),
+             intel.get("thumbnails_measured") or 0, len(intel.get("opportunities") or []))
+    return intel
+
+
+def intended_seconds(video_id, concept=None):
+    """How long this production is meant to be - the full length an excerpt
+    stands in for, else the concept's stated length, else the spec's."""
+    pdir = project_dir(video_id)
+    try:
+        metadata = json.loads((pdir / "metadata.json").read_text())
+        full = (metadata.get("experiment") or {}).get("full_length_seconds")
+        if full:
+            return float(full)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    if concept and concept.get("video_length_minutes"):
+        return float(concept["video_length_minutes"]) * 60.0
+    try:
+        return float(json.loads((pdir / "video_spec.json").read_text())["duration_seconds"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _research_setup_hint():
+    """Where research would come from on this host, in one sentence."""
+    chain = subject_research.provider_status().get("chain") or []
+    ready = [c["name"] for c in chain if c.get("ready")]
+    if ready:
+        return f"Sources available now: {', '.join(ready)}; retry, or ask a narrower question."
+    return ("No research source is available: set SEARCH_PROVIDER=auto with a free "
+            "YOUTUBE_API_KEY or BRAVE_API_KEY (or SEARXNG_URL), then run research again.")
 
 
 def _explicitly_requested_research(brief):
@@ -1300,7 +1602,8 @@ def _explicitly_requested_research(brief):
 
 
 def cmd_research(args):
-    return run_research(args.video_id, concept_id=args.concept_id, force=args.force).exit_code
+    return run_research(args.video_id, concept_id=args.concept_id, force=args.force,
+                        question=args.question).exit_code
 
 
 def run_creative(video_id, force=False):
@@ -1326,12 +1629,16 @@ def run_creative(video_id, force=False):
         concept_id = (metadata.get("experiment") or {}).get("concept_id")
         concept = _load_concept(concept_id) if concept_id else None
         if concept is None:
-            log.error(
-                "No concept linked (metadata.experiment.concept_id). The creative "
-                "brief is generated from a concept's own fields, not invented - "
-                "scaffold the project from one with `experiment.py scaffold`."
-            )
-            return StageResult(False, 1, "no concept linked")
+            # The creative brief is generated from a concept's own fields,
+            # never invented: one is adopted from what this production says
+            # about itself, or the creator is asked for its niche.
+            try:
+                concept = creative_profile.ensure_concept(video_id)
+            except creative_profile.ProfileError as e:
+                log.error("No concept: %s", e)
+                return StageResult(False, 1, f"no concept: {e}")
+            concept_id = concept["id"]
+            metadata = json.loads(metadata_path.read_text())
 
         subject = None
         if concept.get("requires_subject_research"):
@@ -1344,24 +1651,50 @@ def run_creative(video_id, force=False):
                     concept_id, video_id)
                 return StageResult(False, 1, "subject research required first")
 
-        research_brief = research.load_brief(video_id)
+        research_brief = _creative_research_brief(video_id, metadata)
         findings = research.load_findings(video_id)
+
+        # Everything this stage writes is already there: reuse it instead of
+        # paying for an LLM call whose every answer would be discarded. A
+        # revision (or --force) clears exactly the fields it wants redone.
+        existing_title = metadata.get("selected_title")
+        if (not force and existing_title and existing_title != PLACEHOLDER_TITLE
+                and metadata.get("description") and "script" in metadata
+                and (metadata.get("visual_plan") or {}).get("prompt")
+                and ((metadata.get("audio_plan") or {}).get("composition") or {}).get("layers")):
+            log.info("Creative brief already complete; reusing it (no LLM call)")
+            return StageResult(True, 0, "creative brief reused",
+                               {"selected_title": existing_title, "reused": True})
 
         target_seconds = spec_raw.get("duration_seconds")
         try:
             brief = creative_mod.generate_brief(
                 concept, target_seconds, subject_research=subject,
-                research_brief=research_brief, findings=findings)
+                research_brief=research_brief, findings=findings,
+                intelligence=youtube_intel.load_intel(video_id))
         except creative_mod.CreativeError as e:
             log.error("Creative brief failed: %s", e)
             return StageResult(False, 1, str(e))
 
         placeholder_title = not metadata.get("selected_title") or metadata["selected_title"] == PLACEHOLDER_TITLE
+        brief_title = natural_title(brief["title"], fallback=PLACEHOLDER_TITLE)
         if placeholder_title or force:
-            metadata["selected_title"] = brief["title"]
+            metadata["selected_title"] = brief_title
             metadata.setdefault("title_candidates", [])
-            if brief["title"] not in metadata["title_candidates"]:
-                metadata["title_candidates"].append(brief["title"])
+            if brief_title not in metadata["title_candidates"]:
+                metadata["title_candidates"].append(brief_title)
+        else:
+            # An older project carrying "Main | Qualifier | 6 Minutes" is
+            # repaired in place on the next creative pass rather than left to
+            # publish a runtime no render was ever checked against.
+            repaired = natural_title(metadata["selected_title"],
+                                     fallback=metadata["selected_title"])
+            if repaired != metadata["selected_title"]:
+                log.info("Title normalised: %r -> %r",
+                         metadata["selected_title"], repaired)
+                metadata["selected_title"] = repaired
+        metadata["title_candidates"] = [
+            natural_title(t, fallback=t) for t in (metadata.get("title_candidates") or [])]
         if not metadata.get("description") or force:
             metadata["description"] = brief["description"]
         if not metadata.get("script") or force:
@@ -1848,12 +2181,24 @@ def run_storyboard(video_id, niche=None, scene_count=None, source_width=None,
                             "--niche %s", niche, niche)
 
         directives = research.load_directives(video_id) or {}
+        # The creative style's pacing and editing join research's directives:
+        # a style the creator chose overrides research, an inferred one only
+        # fills what research left unsaid (creative_profile.merge_directives).
+        values, style_applied = creative_profile.merge_directives(
+            directives.get("values"), concept, spec_raw.get("duration_seconds"),
+            storyboard_mod.default_seconds_per_scene(
+                float(spec_raw.get("duration_seconds") or 60)))
+        if style_applied:
+            directives = dict(directives, decisions=list(directives.get("decisions") or [])
+                              + style_applied)
+            log.info("Creative style sets %s", ", ".join(
+                f"{d['parameter']}={d['value']}" for d in style_applied))
         try:
             board = storyboard_mod.build_storyboard(
                 video_id, metadata, spec_raw, profile=profile,
                 scene_count=scene_count,
                 source_width=source_width, source_height=source_height,
-                directives=directives.get("values"))
+                directives=values)
         except storyboard_mod.StoryboardError as e:
             log.error("Storyboard could not be built:")
             for problem in e.problems:
@@ -1972,6 +2317,7 @@ def run_storyboard(video_id, niche=None, scene_count=None, source_width=None,
         metadata.setdefault("status", {})["storyboard"] = "OK"
         save_metadata(pdir, metadata)
         write_research_influence(video_id, pdir, directives, board)
+        _withdraw_stale_gpu_jobs(video_id, board)
 
         log.info("Storyboard: %d scene(s), %.2fs timeline (target %.2fs)",
                  len(board["scenes"]), board["timeline_seconds"],
@@ -1983,6 +2329,34 @@ def run_storyboard(video_id, niche=None, scene_count=None, source_width=None,
         log.info("Written: %s", path)
         log.info("Now run: ./content-machine scenes %s", video_id)
         return StageResult(True, 0, "storyboard written", {"path": str(path)})
+
+
+def _withdraw_stale_gpu_jobs(video_id, board):
+    """Cancel this project's GPU jobs that no scene asks for any more.
+
+    A re-planned storyboard (a new look, a corrected subject) leaves the old
+    plan's images queued; generating them would spend the creator computer's
+    time on pictures nothing will use. Only jobs still waiting in the queue
+    are withdrawn - one a worker already claimed finishes, and its image
+    stays reusable if a later plan asks for it again.
+    """
+    import worker
+    wanted = {(s.get("generation") or {}).get("request_digest") for s in board.get("scenes") or []}
+    withdrawn = 0
+    for job in worker.load_jobs():
+        if job.get("project_id") != video_id or job.get("state") != worker.QUEUED:
+            continue
+        if job["job_id"] in wanted:
+            continue
+        try:
+            worker.cancel(job["job_id"], actor="pipeline",
+                          reason="the storyboard was re-planned; no scene uses this image")
+            withdrawn += 1
+        except worker.WorkerError as e:
+            log.warning("Could not withdraw job %s: %s", job["job_id"], e)
+    if withdrawn:
+        log.info("Withdrew %d queued GPU job(s) the new plan no longer uses", withdrawn)
+    return withdrawn
 
 
 # How many genuinely different pictures one video pays for, however many
@@ -2001,6 +2375,76 @@ def distinct_image_budget():
     return max(value, 1)
 
 
+def _unapplied_reason(parameter, value, metadata, board, applied):
+    """Why the build did not take this research directive.
+
+    One honest sentence per parameter, derived from the artefacts rather than
+    written in advance: a reason that cannot be checked against the plan is
+    not better than no reason. The final fallback names the real situation -
+    no stage reads this parameter yet - because "unimplemented" is a reason a
+    person can act on, and silence is not.
+    """
+    board = board or {}
+    scenes = board.get("scenes") or []
+
+    if parameter == "typical_duration_seconds":
+        planned = board.get("timeline_seconds") or (
+            (metadata.get("target") or {}).get("duration_seconds"))
+        if planned:
+            return (f"this production is planned at {float(planned):.0f}s; research "
+                    f"describes how long videos in the niche run and does not "
+                    f"retarget a video that already has a length - change it "
+                    f"deliberately with produce --duration {int(float(value))}")
+        return (f"research suggests {int(float(value))}s for the niche; this "
+                f"production has no length set yet, so nothing was overridden")
+
+    if parameter == "audio_emphasis":
+        layers = ((metadata.get("audio_plan") or {}).get("composition") or {}).get("layers") or []
+        providers = sorted({str(layer.get("provider")) for layer in layers if layer.get("provider")})
+        named = [str(v) for v in (value if isinstance(value, list) else [value])]
+        missing = [n for n in named if n not in providers]
+        if not layers:
+            return ("no audio plan has been composed yet, so these layers have "
+                    "not been offered to the design pass")
+        if missing:
+            return (f"named by sources but absent from the composition: "
+                    f"{', '.join(missing)}; the design pass built "
+                    f"{', '.join(providers)} instead")
+        return ("the layers are present in the composition; this directive "
+                "shapes the design pass rather than a single parameter")
+
+    if parameter == "scene_count":
+        if scenes:
+            return (f"the plan holds {len(scenes)} shot(s): how many pictures a "
+                    f"video needs is a visual decision, not a function of its "
+                    f"length, so a count derived from shot length does not "
+                    f"override it")
+        return "no shot plan has been built yet"
+
+    if parameter == "seconds_per_scene":
+        if scenes:
+            held = scenes[0].get("duration_seconds")
+            return (f"each shot is held {float(held):.1f}s instead: the plan's "
+                    f"{len(scenes)} shot(s) over its runtime decide the hold, and "
+                    f"a hold below {storyboard_mod.MIN_SCENE_SECONDS:.0f}s is refused")
+        return "no shot plan has been built yet"
+
+    if parameter == "transition_seconds":
+        if scenes:
+            held = float(scenes[0].get("duration_seconds") or 0)
+            return (f"bounded by the shot it leaves: a dissolve cannot exceed "
+                    f"40% of a {held:.1f}s hold, whatever research says")
+        return "no shot plan has been built yet"
+
+    if parameter == "motion_style":
+        known = ", ".join(sorted(storyboard_mod.MOTION_STYLE_CYCLES))
+        return (f"{value!r} is not a movement style this renderer implements "
+                f"(it has {known}), so the default cycle was kept")
+
+    return ("no stage reads this parameter yet, so research can suggest it but "
+            "nothing in the build can act on it")
+
+
 def write_research_influence(video_id, pdir, directives, board=None):
     """Record what sourced research actually changed about this production.
 
@@ -2012,6 +2456,19 @@ def write_research_influence(video_id, pdir, directives, board=None):
     itself.
     """
     applied = dict((board or {}).get("research_applied") or {})
+    values = (directives or {}).get("values") or {}
+    metadata = {}
+    meta_path = pdir / "metadata.json"
+    if meta_path.is_file():
+        try:
+            metadata = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            metadata = {}
+    not_applied = [
+        {"parameter": name, "value": values[name],
+         "reason": _unapplied_reason(name, values[name], metadata, board, applied)}
+        for name in sorted(set(values) - set(applied))
+    ]
     record = {
         "video_id": video_id,
         "recorded_utc": utc_now(),
@@ -2023,9 +2480,13 @@ def write_research_influence(video_id, pdir, directives, board=None):
         "findings_researched_utc": (directives or {}).get("findings_researched_utc"),
         "decisions": (directives or {}).get("decisions", []),
         "applied": applied,
-        "suggested_not_applied": sorted(
-            set((directives or {}).get("values", {})) - set(applied)
-            - {"scene_count", "typical_duration_seconds"}),
+        # Every directive the build did not take, each with the reason it did
+        # not. Two parameters used to be filtered out of this list entirely,
+        # which made "research-driven" unfalsifiable: a finding that was
+        # silently dropped looked exactly like a finding that was never made.
+        # A reason is now mandatory - the resolver below has a fallback for
+        # every parameter rather than an omission.
+        "suggested_not_applied": not_applied,
         "scene_count": len((board or {}).get("scenes") or []) or None,
         "timeline_seconds": (board or {}).get("timeline_seconds"),
     }
@@ -2053,7 +2514,7 @@ def _visual_direction(video_id, metadata, concept, board, spec_raw,
             direction = creative_mod.generate_visual_direction(
                 concept, len(board["scenes"]),
                 brief={"image_prompt": visual_plan.get("prompt")},
-                research_brief=research.load_brief(video_id),
+                research_brief=_creative_research_brief(video_id, metadata),
                 findings=research.load_findings(video_id),
                 target_seconds=spec_raw.get("duration_seconds"))
         except Exception as e:  # noqa: BLE001 - recorded, never fatal
@@ -2455,6 +2916,9 @@ def record_visual_grade(video_id, reviewer, production_grade, notes=""):
             "asset_count": len(images),
         }
         save_metadata(pdir, metadata)
+        # The claim is a gate input: re-derive the verdict now so the next
+        # review decision is not refused against a digest this just moved.
+        _reevaluate_gate_locked(video_id, pdir)
         return dict(prov["production_grade_claim"], production_grade=production_grade)
 
 
@@ -2495,6 +2959,7 @@ def record_audio_grade(video_id, reviewer, production_grade, notes=""):
         prov["graded_utc"] = utc_now()
         prov["grade_notes"] = notes or ""
         save_metadata(pdir, metadata)
+        _reevaluate_gate_locked(video_id, pdir)
         return {"production_grade": production_grade, "reviewer": reviewer,
                 "utc": prov["graded_utc"], "notes": prov["grade_notes"]}
 
@@ -2566,14 +3031,13 @@ def cmd_providers(args):
         print(f"{'OK  ' if entry['healthy'] else 'DOWN'}  "
               f"{entry['provider']:<12} {entry['detail']}{suffix}")
     search = subject_research.provider_status()
-    if search["available"]:
-        print(f"OK    {'search':<12} SEARCH_PROVIDER={search['configured']}  [subject research]")
-    else:
-        detail = (f"SEARCH_PROVIDER={search['configured']!r} is not a known provider"
-                  if search["configured"] else "SEARCH_PROVIDER is not set")
-        print(f"DOWN  {'search':<12} {detail}  [subject research fails closed; "
-              f"known: {', '.join(search['known'])}]")
-    return 0
+    for entry in search.get("chain", []):
+        state = "OK  " if entry["ready"] else "DOWN"
+        cost = "COSTS MONEY" if entry["paid"] else "free"
+        print(f"{state}  {'search:' + entry['name']:<18} {entry['detail'] or 'ready'}  [{cost}]")
+    if not search["available"]:
+        print(f"DOWN  {'search':<18} no research provider can answer  "
+              f"[research fails closed; known: {', '.join(search['known'])}]")
 
 
 def attach_log_file(pdir):
@@ -2893,8 +3357,8 @@ def _research_blockers(pdir):
     if research.load_findings(video_id) is not None:
         return []
     return ["research has not run for this production (it carries a research "
-            "brief but no findings). Run research, or remove the brief if "
-            "this video is genuinely not researched."]
+            "brief but no findings). Run research - every production is "
+            "researched before it can be reviewed."]
 
 
 def gate_digest(pdir, metadata, video_path):
@@ -2943,6 +3407,136 @@ def gate_digest(pdir, metadata, video_path):
     return hashlib.sha256(blob).hexdigest()
 
 
+def project_is_busy(video_id):
+    """Whether a mutating stage holds this project's lock right now.
+
+    A non-blocking probe of the same fcntl lock every mutating domain
+    function takes, so it is true for a CLI run, a web request and a Celery
+    task alike, and it is never stored: an interrupted process releases the
+    lock with its file descriptor, which is exactly why a crash cannot leave
+    a project stuck looking busy.
+    """
+    lock_path = project_dir(video_id) / ".lock"
+    if not lock_path.is_file():
+        return False
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+# --------------------------------------------------------------------------
+# one state machine
+# --------------------------------------------------------------------------
+
+# A production used to describe itself in nine or ten labels at once:
+# status.assets, status.render, status.qc, status.package, status.scenes,
+# status.storyboard, three research labels, plus the recomputed verdict, plus
+# a PipelineRun status per stage. Every surface then picked whichever subset
+# it trusted, and no two picked the same one. These are the states - the one
+# closed set - and PRODUCTION_STATES is their order of precedence, which is
+# the machine: the first condition that holds is the state.
+#
+# Derived on every read from artefacts and the gate, never stored, so it
+# cannot go stale and cannot be set by anything that merely wants it to be
+# true. The per-stage labels stay on disk as the detail behind it.
+PRODUCTION_STATES = (
+    "WORKING",             # a mutating stage holds the lock right now
+    "APPROVED",            # the latest human decision was approval
+    "REVISING",            # a rejection asked for specific work; it is pending
+    "NEEDS_ATTENTION",     # rendered, and the gate is holding something back
+    "READY_FOR_REVIEW",    # rendered, gate clean, waiting on a person
+    "WAITING_FOR_WORKER",  # image jobs are queued for a machine that is away
+    "FAILED",              # a stage failed closed and recorded why
+    "DRAFT",               # exists, nothing built yet
+)
+
+
+def _queued_image_jobs(video_id):
+    """This project's generation jobs still waiting to be claimed."""
+    try:
+        import worker
+        return [j for j in worker.load_jobs()
+                if j.get("project_id") == video_id and j.get("state") == worker.QUEUED]
+    except Exception:  # noqa: BLE001 - a read model must not fail on the queue
+        return []
+
+
+_STAGE_LABELS = ("subject_research", "competitor_research", "youtube_intelligence",
+                 "storyboard", "scenes", "assets", "render", "qc", "package")
+
+
+def production_state(video_id, metadata=None, verdict=None, blocking=None):
+    """The one state a production is in, and one line saying why.
+
+    ``{"state", "reason"}`` with ``state`` from PRODUCTION_STATES. Callers
+    that already computed the gate pass ``verdict``/``blocking`` so the gate
+    is not evaluated twice for one page; everything else is read here.
+    """
+    pdir = project_dir(video_id)
+    if metadata is None:
+        meta_path = pdir / "metadata.json"
+        if not meta_path.is_file():
+            return {"state": "DRAFT", "reason": "no such production"}
+        try:
+            metadata = json.loads(meta_path.read_text())
+        except (OSError, ValueError):
+            return {"state": "FAILED", "reason": "this project's metadata.json cannot be read"}
+
+    if project_is_busy(video_id):
+        return {"state": "WORKING", "reason": "a stage is running on this production now"}
+
+    publish = metadata.get("publish") or {}
+    if publish.get("approved_by_human") is True:
+        return {"state": "APPROVED", "reason": "a person approved this cut"}
+
+    pending = metadata.get("revision_pending") or {}
+    if pending:
+        number = pending.get("number")
+        return {"state": "REVISING",
+                "reason": f"revision {number} was asked for and has not been built yet"
+                          if number else "a revision was asked for and has not been built yet"}
+
+    rendered = (pdir / "output" / f"{video_id}.mp4").is_file()
+    if rendered:
+        if blocking is None or verdict is None:
+            report = status_report(video_id)
+            blocking = (report or {}).get("blocking") or []
+        if blocking:
+            first = blocking[0]
+            more = f" (+{len(blocking) - 1} more)" if len(blocking) > 1 else ""
+            return {"state": "NEEDS_ATTENTION", "reason": f"{first}{more}"}
+        return {"state": "READY_FOR_REVIEW",
+                "reason": "everything the studio can check has passed; the decision is a person's"}
+
+    queued = _queued_image_jobs(video_id)
+    if queued:
+        try:
+            import worker
+            detail = worker.depicted_readiness()["detail"]
+        except Exception:  # noqa: BLE001
+            detail = "no capable worker has reported in"
+        return {"state": "WAITING_FOR_WORKER",
+                "reason": f"{len(queued)} image job(s) queued; {detail}"}
+
+    status = metadata.get("status") or {}
+    failed = [name for name in _STAGE_LABELS if status.get(name) == "FAILED"]
+    if failed:
+        reason = status.get("research_error") or f"{failed[0]} failed"
+        return {"state": "FAILED", "reason": reason}
+
+    return {"state": "DRAFT", "reason": "nothing has been built for this production yet"}
+
+
 def status_report(video_id):
     """The pure verdict computation behind `status` - JSON-serializable.
 
@@ -2962,7 +3556,10 @@ def status_report(video_id):
     recorded = status.get("overall", "UNKNOWN")
     video_path = pdir / "output" / f"{video_id}.mp4"
 
+    length = runtime(video_id, metadata=metadata)
     if not video_path.is_file():
+        state = production_state(video_id, metadata=metadata,
+                                 verdict="NOT_RENDERED", blocking=[])
         return {
             "video_id": video_id,
             "recorded": recorded,
@@ -2971,6 +3568,10 @@ def status_report(video_id):
             "stale": None,
             "digest_state": None,
             "quality": quality.summary(pdir, video_path),
+            "state": state["state"],
+            "state_reason": state["reason"],
+            "runtime_seconds": length["seconds"],
+            "runtime_source": length["source"],
         }
 
     qc_path = pdir / "output" / "qc_report.json"
@@ -2999,6 +3600,8 @@ def status_report(video_id):
     else:
         digest_state = "MATCHES"
 
+    state = production_state(video_id, metadata=metadata,
+                             verdict=verdict, blocking=blocking)
     return {
         "video_id": video_id,
         "recorded": recorded,
@@ -3007,6 +3610,13 @@ def status_report(video_id):
         "stale": recorded != verdict,
         "digest_state": digest_state,
         "quality": quality.summary(pdir, video_path),
+        # The one state every surface shows, and the one line explaining it.
+        # `verdict` stays as the gate's own narrower answer for the CLI and
+        # the contract; it is an input to this, not a second headline.
+        "state": state["state"],
+        "state_reason": state["reason"],
+        "runtime_seconds": length["seconds"],
+        "runtime_source": length["source"],
     }
 
 
@@ -3041,17 +3651,26 @@ def project_summary(video_id):
         return None
     status = metadata.get("status", {})
     experiment = metadata.get("experiment") or {}
+    length = runtime(pdir.name, metadata=metadata)
     return {
         "video_id": metadata.get("video_id", pdir.name),
         "selected_title": metadata.get("selected_title"),
         "concept_id": experiment.get("concept_id"),
         "niche": experiment.get("niche"),
         "overall_status": status.get("overall", "UNKNOWN"),
+        # One runtime, and where it came from, so no surface has to pick
+        # between four numbers that disagree (see runtime()).
+        "runtime_seconds": length["seconds"],
+        "runtime_source": length["source"],
         "created_utc": metadata.get("created_utc"),
         # Archived projects stay on disk, in every read model and in the
         # Review Center's history; they only leave the active views. Nothing
         # here deletes - permanent deletion is the operator's own act.
         "archived": bool(metadata.get("archived")),
+        # The latest human decision was approval - the dashboard's "approved"
+        # shelf, read from the one field record_review_decision writes.
+        "approved": bool((metadata.get("publish") or {}).get("approved_by_human")),
+        "revision": len(metadata.get("revisions") or []),
         # One servable image so a library of productions can be browsed by
         # eye rather than by id. A thumbnail if the render produced one,
         # else the first scene image, else nothing - no placeholder is
@@ -3113,7 +3732,7 @@ def set_archived(video_id, archived, actor, reason=""):
 # excluded: those are read models with their own endpoints, never raw
 # downloads, and nothing outside these five is a deliverable or evidence.
 ASSET_DIRS = ("output", "thumbnail", "images", "audio", "logs",
-              ownermedia_mod.STAGED_DIRNAME)
+              ownermedia_mod.STAGED_DIRNAME, "revisions")
 
 
 def project_file_path(video_id, relative):
@@ -3802,6 +4421,138 @@ def set_project_duration(video_id, seconds):
     return True
 
 
+# --------------------------------------------------------------------------
+# runtime: one number, and one artefact entitled to state it
+# --------------------------------------------------------------------------
+
+# How long the video is was previously answerable from four places that
+# disagreed: video_spec.duration_seconds (what was asked for),
+# metadata.target.duration_seconds (a copy of the same), the storyboard's
+# timeline_seconds (what was actually planned) and whatever a title template
+# had typed into it. The title claimed six minutes over a ninety-second
+# render, which is the failure this exists to make impossible.
+#
+# The rule: the timeline states the runtime. Everything that displays or
+# claims a length reads it from here, and a target is only an answer while no
+# timeline exists yet.
+RUNTIME_FROM_TIMELINE = "timeline"
+RUNTIME_FROM_TARGET = "target"
+RUNTIME_UNKNOWN = "unknown"
+
+
+def runtime(video_id, metadata=None, board=None):
+    """This video's runtime and where the number came from.
+
+    ``{"seconds": float|None, "source": "timeline"|"target"|"unknown"}``.
+
+    ``timeline`` is the shot plan's own total - the sum of its shots less one
+    overlap per dissolve, computed by storyboard.build_storyboard and
+    therefore the only number that matches what ffmpeg will emit.
+    ``target`` is what the project was asked for and is reported only until a
+    plan exists. The two are normally equal because the plan is solved to hit
+    the target; when they differ the plan wins, because the plan is what gets
+    rendered.
+
+    Takes already-loaded ``metadata``/``board`` when the caller has them, so
+    a read model does not re-open the same files per field.
+    """
+    if board is None:
+        board = storyboard_mod.load(video_id)
+    timeline = (board or {}).get("timeline_seconds")
+    if isinstance(timeline, (int, float)) and not isinstance(timeline, bool) and timeline > 0:
+        return {"seconds": round(float(timeline), 3), "source": RUNTIME_FROM_TIMELINE}
+
+    pdir = project_dir(video_id)
+    if metadata is None:
+        meta_path = pdir / "metadata.json"
+        if meta_path.is_file():
+            try:
+                metadata = json.loads(meta_path.read_text())
+            except (OSError, ValueError):
+                metadata = {}
+        else:
+            metadata = {}
+    candidates = [
+        ((metadata.get("target") or {}).get("duration_seconds")),
+        metadata.get("duration_seconds"),
+    ]
+    spec_path = pdir / "video_spec.json"
+    if spec_path.is_file():
+        try:
+            candidates.append(json.loads(spec_path.read_text()).get("duration_seconds"))
+        except (OSError, ValueError):
+            pass
+    for value in candidates:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return {"seconds": round(float(value), 3), "source": RUNTIME_FROM_TARGET}
+    return {"seconds": None, "source": RUNTIME_UNKNOWN}
+
+
+# --------------------------------------------------------------------------
+# titles: a headline, not a spec sheet
+# --------------------------------------------------------------------------
+
+# "The Science of Roast | How Coffee Beans Change | 6 Minutes" was the house
+# style, and it is three separate mistakes: a runtime typed into text that no
+# render is checked against, pipes that read as a filename, and a qualifier
+# nobody searches for. A title is a headline. The runtime is already known -
+# see runtime() - and does not need restating in prose where it can rot.
+_RUNTIME_UNITS = (r"h|hr|hrs|hour|hours|m|min|mins|minute|minutes"
+                  r"|s|sec|secs|second|seconds")
+_RUNTIME_CLAIM = re.compile(rf"\b\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?",
+                            re.IGNORECASE)
+# A runtime in brackets is always an annotation, wherever it sits.
+_RUNTIME_BRACKETED = re.compile(
+    rf"[([{{]\s*\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?\s*[)\]}}]",
+    re.IGNORECASE)
+# A tail or head that is nothing but a runtime, with its separator.
+_RUNTIME_TAIL = re.compile(
+    rf"[\s,:;\-–—]+\d+(?:\.\d+)?\s*\+?\s*(?:{_RUNTIME_UNITS})\b\.?\s*$",
+    re.IGNORECASE)
+_LEADS_WITH_CONNECTIVE = re.compile(
+    r"^(?:of|and|or|for|to|in|on|with|the|a|an)\b", re.IGNORECASE)
+
+
+def natural_title(text, fallback=""):
+    """A human headline: no pipe-separated segments, no runtime claim.
+
+    Applied wherever a title is written rather than only where it is shown,
+    so the claim never reaches metadata, a package or YouTube in the first
+    place. Three passes, narrowest first:
+
+    1. Keep the leading pipe segment. A title arriving as
+       "Main | Qualifier | Length" from an older project or a model that
+       ignored its instructions has its headline in that first segment; the
+       rest is padding.
+    2. Drop a bracketed runtime anywhere - "(10 Hours)" is an annotation
+       whatever it is attached to.
+    3. Drop a runtime that is the whole head or the whole tail.
+
+    Deliberately conservative about embedded runtimes: "10 Hours of Brown
+    Noise" *is* the headline for an ambient video, and cutting the number out
+    of the middle of a sentence leaves "of Brown Noise". A title whose
+    grammar depends on its number keeps it; what is forbidden is a runtime
+    bolted on as a separate claim. Returns ``fallback`` if nothing survives.
+    """
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return fallback
+    segments = [s.strip() for s in re.split(r"\s*[|·•]\s*", raw) if s.strip()]
+    # A segment that is only a runtime carries nothing else: dropped whole
+    # rather than left as an empty fragment.
+    segments = [s for s in segments if _RUNTIME_CLAIM.sub("", s).strip(" ,.-–—")]
+    head = segments[0] if segments else ""
+    head = _RUNTIME_BRACKETED.sub(" ", head)
+    head = _RUNTIME_TAIL.sub("", head)
+    stripped = _RUNTIME_CLAIM.sub("", head, count=1).strip(" ,.-–—:")
+    # Only take the leading-runtime cut when a real headline is left behind,
+    # not a dangling preposition.
+    if stripped and not _LEADS_WITH_CONNECTIVE.match(stripped):
+        head = stripped
+    head = " ".join(head.split()).strip(" ,.-–—:")
+    return head or fallback
+
+
 def produce_uses_scenes(video_id, metadata):
     """Whether one-click produce should build a storyboard for this project.
 
@@ -3850,6 +4601,148 @@ def holds_one_frame(concept):
     return any(phrase in text for phrase in _HELD_FRAME_PHRASES)
 
 
+# How a production's pictures are sourced. "automatic" lets the studio
+# decide (picture_source_decision); the rest are the creator's override.
+PICTURE_SOURCE_MODES = ("automatic", "generated", "library", "procedural")
+
+
+def _local_depicted_providers():
+    """Configured providers that produce depicted imagery on this host
+    (a directly reachable ComfyUI, an opted-in image API) - configuration
+    only, never a network probe."""
+    try:
+        return [p.name for p in generation.Router().candidates()
+                if p.produces_depicted and p.configured()]
+    except Exception:  # noqa: BLE001 - a broken router config is "none", reported elsewhere
+        return []
+
+
+def picture_source_decision(metadata, concept, mode=None):
+    """Where this production's pictures will come from on the next produce.
+
+    ``{"source", "require_depicted", "reason"}``. ``source`` is one of
+    ``library`` (the owner's chosen media, which always comes first),
+    ``comfyui`` (generated on the creator computer or a configured depicted
+    provider), ``comfyui_queued`` (generated, but no capable machine is
+    online yet, so the jobs wait for it rather than failing), ``abstract``
+    (procedural plates) or ``blocked`` (the override cannot be honoured, and
+    produce stops with the reason). Never a quality claim.
+    """
+    import worker
+    mode = mode or (metadata.get("visual_plan") or {}).get("source_mode") or "automatic"
+    owner = ownermedia_mod.visuals(metadata)
+    # No linked concept asks for nothing in particular, exactly as the image
+    # stages read it.
+    procedural_ok = concept is None or bool(concept.get("procedural_visuals_acceptable"))
+    local = _local_depicted_providers()
+    readiness = worker.depicted_readiness()
+    starts_now = bool(local) or readiness["state"] in (worker.GPU_READY, worker.GPU_BUSY)
+    enrolled = bool(local) or worker.remote_capable()
+
+    if owner:
+        return {"source": "library", "require_depicted": False,
+                "reason": f"{len(owner)} picture(s) you chose from your library are "
+                          "used for every scene; nothing is generated."}
+    if mode == "library":
+        return {"source": "blocked", "require_depicted": False,
+                "reason": "You chose to use only your own media, and no pictures are "
+                          "selected yet. Pick some under Assets, or switch to Automatic."}
+    if mode == "procedural":
+        return {"source": "abstract", "require_depicted": False,
+                "reason": "Abstract test plates, as you chose. They are never "
+                          "production-grade" + ("." if procedural_ok else
+                          ", and this film needs depicted imagery to pass review.")}
+    if mode == "generated" or (mode == "automatic" and (enrolled or not procedural_ok)):
+        if starts_now:
+            via = local[0] if local else (readiness.get("worker_id") or "the creator computer")
+            return {"source": "comfyui", "require_depicted": True,
+                    "reason": f"Generated with ComfyUI via {via}, one image per scene."}
+        if enrolled:
+            return {"source": "comfyui_queued", "require_depicted": True,
+                    "reason": "Generated with ComfyUI. " + readiness["detail"]
+                              + " - the image jobs wait for it, and production "
+                              "continues when they land."}
+        return {"source": "blocked", "require_depicted": True,
+                "reason": "This film needs depicted imagery, and no ComfyUI or creator "
+                          "computer is set up. Enroll the PC worker, set COMFYUI_URL, or "
+                          "choose your own or licensed media."}
+    return {"source": "abstract", "require_depicted": False,
+            "reason": "No creator computer is set up, and abstract plates suit this "
+                      "film; choose your own or licensed media for something specific."}
+
+
+def asset_sourcing(video_id):
+    """Everything the Assets step needs to offer a choice honestly: the
+    stored preference, what the next produce would do with it, and which
+    sources exist on this host right now."""
+    import worker
+    pdir = project_dir(video_id)
+    meta_path = pdir / "metadata.json"
+    if not meta_path.is_file():
+        return None
+    metadata = json.loads(meta_path.read_text())
+    concept_id = (metadata.get("experiment") or {}).get("concept_id")
+    concept = _load_concept(concept_id) if concept_id else None
+    mode = (metadata.get("visual_plan") or {}).get("source_mode") or "automatic"
+    readiness = worker.depicted_readiness()
+    local = _local_depicted_providers()
+    try:
+        catalog = media_mod.load()["assets"].values()
+    except media_mod.MediaError:
+        catalog = []
+    kinds = [((a.get("technical") or {}).get("kind")) for a in catalog]
+    roles = ownermedia_mod.audio_roles(metadata)
+    return {
+        "video_id": video_id,
+        "mode": mode,
+        "modes": list(PICTURE_SOURCE_MODES),
+        "pictures": picture_source_decision(metadata, concept, mode),
+        "last_decision": (metadata.get("visual_plan") or {}).get("source_decision"),
+        "procedural_acceptable": concept is None or bool(concept.get("procedural_visuals_acceptable")),
+        "sound": {role: ("library" if role in roles else "generated")
+                  for role in ("music", "ambience", "sfx")},
+        "providers": {
+            "comfyui": {
+                "available": bool(local) or readiness["state"] in (worker.GPU_READY, worker.GPU_BUSY),
+                "enrolled": bool(local) or worker.remote_capable(),
+                "state": "provider_configured" if local else readiness["state"],
+                "detail": (f"depicted-image provider configured: {', '.join(local)}"
+                           if local else readiness["detail"]),
+            },
+            "licensed": {
+                "available": True, "provider": "Openverse",
+                "detail": "Free CC0, public-domain and CC BY media. You confirm each "
+                          "licence at its source before it can be used.",
+            },
+            "library": {
+                "available": bool(kinds),
+                "images": sum(k in ("image", "video") for k in kinds),
+                "audio": sum(k == "audio" for k in kinds),
+            },
+        },
+    }
+
+
+def set_picture_source(video_id, mode, actor):
+    """Store how this production's pictures should be sourced."""
+    if mode not in PICTURE_SOURCE_MODES:
+        raise ProjectError([f"unknown picture source {mode!r}; expected one of "
+                            f"{', '.join(PICTURE_SOURCE_MODES)}"])
+    if not (actor or "").strip():
+        raise ProjectError(["choosing a picture source needs a named actor"])
+    with project_lock(video_id):
+        pdir = project_dir(video_id)
+        meta_path = pdir / "metadata.json"
+        if not meta_path.is_file():
+            raise ProjectError([f"no such project: {video_id}"])
+        metadata = json.loads(meta_path.read_text())
+        metadata.setdefault("visual_plan", {})["source_mode"] = mode
+        metadata.setdefault("history", []).append(
+            {"utc": utc_now(), "action": "picture_source", "result": mode, "by": actor})
+        save_metadata(pdir, metadata)
+    return asset_sourcing(video_id)
+
+
 def run_produce(video_id, concept_id=None, duration=None, production_grade_visuals=None,
                 scenes=None, image_source=None):
     """CONCEPT -> research -> creative -> images -> audio -> render -> QC -> package.
@@ -3863,17 +4756,17 @@ def run_produce(video_id, concept_id=None, duration=None, production_grade_visua
 
     ``scenes`` picks the image stage: True forces storyboard -> scenes,
     False forces the single-plate ``visuals`` path, None (the default) lets
-    produce_uses_scenes() decide from the project itself. Research is
-    always attempted first; it is a no-op for concepts that don't require
-    it and fails closed for those that do when no source is configured.
+    produce_uses_scenes() decide from the project itself. Research always
+    runs first and fails closed: a production that could not be researched
+    stops there with the reason, rather than being built unresearched.
 
     Deliberately does not hold project_lock itself: each stage below
     acquires and releases its own lock, exactly as it does when the CLI
     calls them one at a time. An outer lock here would deadlock against
     them - fcntl locks are not reentrant within one process.
     """
-    if image_source not in {None, "automatic", "generated", "procedural"}:
-        return StageResult(False, 1, "Choose automatic, generated or procedural imagery")
+    if image_source is not None and image_source not in PICTURE_SOURCE_MODES:
+        return StageResult(False, 1, "Choose automatic, generated, library or procedural imagery")
     pdir = project_dir(video_id)
     if not pdir.exists():
         if not concept_id:
@@ -3909,27 +4802,57 @@ def run_produce(video_id, concept_id=None, duration=None, production_grade_visua
             metadata.setdefault("visual_plan", {})["source_mode"] = image_source
             save_metadata(pdir, metadata)
 
-    log.info("=== Stage 2/6: research (subject facts if required; brief-driven "
-             "competitor research if a brief exists) ===")
-    result = run_research(video_id)
+    pending = (json.loads((pdir / "metadata.json").read_text())
+               .get("revision_pending") or {})
+    if pending:
+        log.info("Revision %s: redoing what the reviewer asked for, reusing the rest",
+                 pending.get("number"))
+
+    log.info("=== Stage 2/6: research (audience and format, plus subject facts "
+             "where the concept needs them) ===")
+    result = run_research(video_id, force=bool(pending.get("force_research")))
     if not result.ok:
         return result
+    if pending.get("force_research"):
+        # Done once; resuming this revision must not pay for it again.
+        with project_lock(video_id):
+            metadata = json.loads((pdir / "metadata.json").read_text())
+            if metadata.get("revision_pending"):
+                metadata["revision_pending"]["force_research"] = False
+                save_metadata(pdir, metadata)
 
     log.info("=== Stage 3/6: creative (title, script, description, image direction, audio plan) ===")
-    result = run_creative(video_id, force=False)
+    profile_pending = (json.loads((pdir / "metadata.json").read_text())
+                       .get("profile_pending") or {})
+    if profile_pending.get("force_creative"):
+        log.info("The creative profile changed (%s); writing the brief again",
+                 ", ".join(profile_pending.get("changed") or []))
+    result = run_creative(video_id, force=bool(profile_pending.get("force_creative")))
     if not result.ok:
         return result
+    if profile_pending.get("force_creative"):
+        with project_lock(video_id):
+            creative_profile.clear_pending(video_id, "force_creative")
+    # A new look, subject, niche or format means new pictures: the scene plan
+    # is rebuilt rather than reused. A pacing-only change keeps its images.
+    replan_visuals = bool(set(profile_pending.get("changed") or [])
+                          & creative_profile.VISUAL_REPLAN_FIELDS)
 
     metadata = json.loads((pdir / "metadata.json").read_text())
     use_scenes = scenes if scenes is not None else produce_uses_scenes(video_id, metadata)
-    source_mode = image_source or (metadata.get("visual_plan") or {}).get("source_mode", "automatic")
-    require_depicted = source_mode == "generated"
-    if source_mode == "automatic":
-        import worker
-        require_depicted = worker.remote_capable()
+    concept = _load_concept((metadata.get("experiment") or {}).get("concept_id"))
+    decision = picture_source_decision(metadata, concept, image_source)
+    with project_lock(video_id):
+        metadata = json.loads((pdir / "metadata.json").read_text())
+        metadata.setdefault("visual_plan", {})["source_decision"] = dict(decision, utc=utc_now())
+        save_metadata(pdir, metadata)
+    log.info("Pictures: %s - %s", decision["source"], decision["reason"])
+    if decision["source"] == "blocked":
+        return StageResult(False, 1, decision["reason"])
+    require_depicted = decision["require_depicted"]
     if use_scenes:
         log.info("=== Stage 4/6: images (storyboard -> one image per scene) ===")
-        result = run_storyboard(video_id)
+        result = run_storyboard(video_id, force=replan_visuals)
         if not result.ok:
             return result
         result = run_scenes(video_id, depicted=True) if require_depicted else run_scenes(video_id)
@@ -3957,7 +4880,10 @@ def run_produce(video_id, concept_id=None, duration=None, production_grade_visua
         return result
 
     log.info("=== Stage 6/6: render -> QC -> package ===")
-    return run_pipeline(video_id)
+    result = run_pipeline(video_id)
+    if pending:
+        _finish_revision(video_id, result)
+    return result
 
 
 def cmd_produce(args):
@@ -4042,6 +4968,253 @@ def record_review_decision(video_id, reviewer, decision, notes="", expected_dige
         metadata.setdefault("publish", {})["approved_by_human"] = decision == "approved"
         save_metadata(pdir, metadata)
         return entry
+
+
+def reevaluate_gate(video_id):
+    """Recompute and record the gate verdict for a rendered project, now.
+
+    A human claim (a visual or audio grade) is a gate input, so recording one
+    changes ``gate_digest``. Before this existed the stored digest then no
+    longer matched, and every review decision was refused as "stale" until a
+    full re-render - which is what made Reject look frozen. This re-derives
+    the verdict from the artefacts on disk exactly as the package stage does
+    (``gate_blockers`` + ``gate_digest``; nothing is trusted from metadata),
+    and records it with the package and the project status. It renders
+    nothing and grants nothing: a blocker stays a blocker.
+
+    Returns the fresh ``status_report()``; None when there is no render yet.
+    """
+    with project_lock(video_id):
+        pdir = project_dir(video_id)
+        if not (pdir / "metadata.json").is_file():
+            raise ProjectError([f"no such project: {video_id}"])
+        _reevaluate_gate_locked(video_id, pdir)
+    return status_report(video_id)
+
+
+def _reevaluate_gate_locked(video_id, pdir):
+    video_path = pdir / "output" / f"{video_id}.mp4"
+    if not video_path.is_file():
+        return None
+    metadata = json.loads((pdir / "metadata.json").read_text())
+    qc_path = pdir / "output" / "qc_report.json"
+    qc_report = json.loads(qc_path.read_text()) if qc_path.is_file() else {}
+    manifest_path = pdir / "audio" / "audio_manifest.json"
+    audio_manifest = (json.loads(manifest_path.read_text())
+                      if manifest_path.is_file() else {})
+    blocking = gate_blockers(
+        pdir, metadata,
+        qc_report.get("status", "MISSING"), qc_report.get("failures", []),
+        bool(list_assets(pdir / "thumbnail", (".jpg", ".jpeg"))),
+        audio_manifest)
+    digest = gate_digest(pdir, metadata, video_path)
+    verdict = "READY_FOR_REVIEW" if not blocking else "NEEDS_ATTENTION"
+    package_path = pdir / "output" / "publication_package.json"
+    if package_path.is_file():
+        package = json.loads(package_path.read_text())
+        package.update({"status": verdict, "blocking_issues": blocking,
+                        "gate_digest": digest, "reevaluated_utc": utc_now()})
+        package_path.write_text(json.dumps(package, indent=2) + "\n")
+    status = metadata.setdefault("status", {})
+    status["overall"] = verdict
+    status["gate_digest"] = digest
+    metadata.setdefault("history", []).append(
+        {"utc": utc_now(), "action": "reevaluate", "result": verdict})
+    save_metadata(pdir, metadata)
+    return verdict
+
+
+# What a reviewer can send back, and what each one makes the next pass redo.
+# Anything not named is reused: research stays cached, images stay on disk,
+# the mix stays rendered, unless the feedback is about them.
+REVISION_AREAS = {
+    "research": "re-research the subject and the competition",
+    "direction": "re-develop the creative direction and the shot plan",
+    "visuals": "make new pictures",
+    "audio": "re-compose the sound",
+    "edit": "re-cut: new shot plan, pacing and transitions",
+}
+
+
+# How plain feedback maps onto what to redo when the reviewer did not say.
+# Deterministic and inspectable on purpose: the inferred areas are recorded
+# as inferred on the revision, so history shows what the studio chose.
+_REVISION_SIGNALS = {
+    "research": ("research", "competitor", "accurate", "inaccurate", "fact",
+                 "evidence", "other channels", "what works"),
+    "direction": ("concept", "mood", "feel", "tone", "direction", "style", "vibe",
+                  "theme", "overall", "atmosphere", "cozier", "cosier", "calmer"),
+    "visuals": ("picture", "image", "imagery", "visual", "colour", "color", "palette",
+                "lighting", "bright", "dark", "blurry", "saturat", "contrast",
+                "photo", "artifact", "artefact", "ugly", "window", "lamp"),
+    "audio": ("sound", "audio", "music", "loud", "quiet", "volume", "ambience",
+              "ambient noise", "noise", "mix", "piano", "melody", "pad", "thunder",
+              "birds", "hiss", "voice", "narration", "rain sound", "drone"),
+    "edit": ("pace", "pacing", "slow", "fast", "cut", "transition", "dissolve",
+             "movement", "motion", "zoom", "pan", "shot", "repetitive", "boring",
+             "loop", "jarring"),
+}
+
+
+def infer_revision_areas(feedback):
+    """The areas plain feedback is about, in REVISION_AREAS order.
+
+    Feedback that names nothing recognisable redoes the creative direction,
+    which re-plans the shots and re-makes the pictures - the broadest change
+    short of starting over - and leaves the sound alone.
+    """
+    text = (feedback or "").lower()
+    found = [area for area in REVISION_AREAS
+             if any(signal in text for signal in _REVISION_SIGNALS.get(area, ()))]
+    return found or ["direction"]
+
+
+def start_revision(video_id, reviewer, feedback, areas, expected_digest=None):
+    """Reject the current cut with notes, and set up the next one.
+
+    What makes rejection a step forward instead of a dead end:
+
+    - the rejection is recorded through ``record_review_decision`` (same
+      reviewer rule, same digest check), so history reads the same either way;
+    - the cut that was rejected - render, thumbnails, QC report, package -
+      moves to ``revisions/<n>/`` together with whatever the feedback asks to
+      redo, so nothing is lost and nothing stale can be approved by accident;
+    - the feedback, verbatim, is kept on ``metadata.revisions`` and is handed
+      to the creative stages as reviewer notes they must address;
+    - only the named ``areas`` are invalidated. Everything else is reused by
+      the next ``produce``, which the caller starts. No areas means "decide
+      from my notes": ``infer_revision_areas`` reads the feedback and the
+      revision records that the areas were inferred.
+
+    It never sets a production-grade claim. Clearing the claims about media
+    that is being replaced is a negative, and an absent claim blocks review.
+    """
+    feedback = (feedback or "").strip()
+    if not feedback:
+        raise ReviewDecisionError("say what should change - a revision needs feedback")
+    areas = list(dict.fromkeys(areas or []))
+    unknown = [a for a in areas if a not in REVISION_AREAS]
+    if unknown:
+        raise ReviewDecisionError(
+            f"unknown revision area(s): {', '.join(unknown)} "
+            f"(expected some of {', '.join(REVISION_AREAS)})")
+    inferred = not areas
+    if inferred:
+        areas = infer_revision_areas(feedback)
+
+    record_review_decision(video_id, reviewer, "rejected", notes=feedback,
+                           expected_digest=expected_digest)
+
+    with project_lock(video_id):
+        pdir = project_dir(video_id)
+        metadata = json.loads((pdir / "metadata.json").read_text())
+        revisions = metadata.setdefault("revisions", [])
+        number = len(revisions) + 1
+        archive = pdir / "revisions" / f"{number:02d}"
+        archive.mkdir(parents=True, exist_ok=True)
+        moved = []
+
+        def stash(relative):
+            src = pdir / relative
+            if src.exists():
+                dest = archive / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dest))
+                moved.append(relative)
+
+        # The cut itself, always: what was rejected must not stay reviewable.
+        stash(f"output/{video_id}.mp4")
+        for name in ("qc_report.json", "publication_package.json", "storyboard_qc.json"):
+            stash(f"output/{name}")
+        stash("thumbnail")
+
+        visuals = "visuals" in areas or "direction" in areas
+        replan = visuals or "edit" in areas
+        recreate = visuals or "audio" in areas or "research" in areas
+        if visuals:
+            stash("images")
+            images_prov = metadata.setdefault("provenance", {}).setdefault("images", {})
+            images_prov.pop("production_grade", None)
+            images_prov.pop("production_grade_claim", None)
+        if "audio" in areas:
+            stash("audio")
+            audio_prov = metadata.setdefault("provenance", {}).setdefault("audio", {})
+            for key in ("production_grade", "graded_by", "graded_utc", "grade_notes"):
+                audio_prov.pop(key, None)
+        if replan:
+            stash("storyboard.json")
+            metadata.setdefault("status", {}).pop("storyboard", None)
+        visual_plan = metadata.setdefault("visual_plan", {})
+        if visuals:
+            # Regenerated from the brief + reviewer notes on the next pass.
+            for key in ("prompt", "direction", "scene_motifs"):
+                visual_plan.pop(key, None)
+        if "audio" in areas or "research" in areas:
+            (metadata.setdefault("audio_plan", {})).pop("composition", None)
+
+        status = metadata.setdefault("status", {})
+        for key in ("render", "qc", "package", "gate_digest"):
+            status.pop(key, None)
+        status["overall"] = "REVISING"
+        entry = {
+            "number": number,
+            "utc": utc_now(),
+            "reviewer": reviewer,
+            "feedback": feedback,
+            "areas": areas,
+            "areas_inferred": inferred,
+            "invalidated": moved,
+            "archived_to": str(archive.relative_to(pdir)),
+            "state": "PENDING",
+        }
+        revisions.append(entry)
+        metadata["revision_pending"] = {
+            "number": number,
+            "force_research": "research" in areas,
+            "recreate": recreate,
+        }
+        metadata.setdefault("history", []).append(
+            {"utc": utc_now(), "action": "revision", "result": f"revision {number}",
+             "areas": areas})
+        save_metadata(pdir, metadata)
+        (archive / "revision.json").write_text(json.dumps(entry, indent=2) + "\n")
+    log.info("Revision %d of %s started by %s: %s", number, video_id, reviewer, ", ".join(areas))
+    return entry
+
+
+def _finish_revision(video_id, result):
+    """Record how the pass that a pending revision started ended."""
+    pdir = project_dir(video_id)
+    meta_path = pdir / "metadata.json"
+    if not meta_path.is_file():
+        return
+    with project_lock(video_id):
+        metadata = json.loads(meta_path.read_text())
+        pending = metadata.get("revision_pending")
+        if not pending:
+            return
+        for entry in metadata.get("revisions", []):
+            if entry.get("number") == pending.get("number"):
+                entry["state"] = "RENDERED" if result.exit_code in (0, 2) else "FAILED"
+                entry["finished_utc"] = utc_now()
+        if result.exit_code in (0, 2):
+            metadata.pop("revision_pending", None)
+        save_metadata(pdir, metadata)
+
+
+def revision_feedback(metadata):
+    """Every revision's feedback, oldest first - all of it still applies."""
+    return [r["feedback"] for r in (metadata.get("revisions") or []) if r.get("feedback")]
+
+
+def _creative_research_brief(video_id, metadata):
+    """The research brief the creative stages see: the operator's brief plus
+    the reviewer's revision notes, which the prompt marks as must-address."""
+    brief = research.load_brief(video_id)
+    notes = revision_feedback(metadata)
+    if notes:
+        brief = dict(brief or {}, revision_feedback=notes)
+    return brief
 
 
 def cmd_archive(args):
@@ -4155,12 +5328,15 @@ def main():
     p_val.set_defaults(func=cmd_validate)
 
     p_research = sub.add_parser(
-        "research", help="source-backed subject research, cached once (no-op if the concept doesn't need it)")
+        "research", help="audience/format research (and subject facts where the concept "
+                         "needs them), cached once; required for every production")
     p_research.add_argument("video_id")
     p_research.add_argument("--concept-id", dest="concept_id", default=None,
                             help="defaults to metadata.experiment.concept_id")
     p_research.add_argument("--force", action="store_true",
                             help="re-research even if a cached artifact exists")
+    p_research.add_argument("--question", default=None,
+                            help="also research this question and add its sourced answers")
     p_research.set_defaults(func=cmd_research)
 
     p_creative = sub.add_parser(

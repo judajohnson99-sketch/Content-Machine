@@ -28,6 +28,7 @@ class TestProjectListView:
             "video_id": "abc", "selected_title": "Title", "concept_id": None,
             "niche": None, "overall_status": "NEEDS_ATTENTION", "created_utc": None,
             "archived": False, "preview_image": None,
+            "runtime_seconds": 600.0, "runtime_source": "timeline",
         }]
         with patch("apps.projects.views.projects_service.list_projects", return_value=fake):
             response = client.get("/api/v1/projects/")
@@ -87,12 +88,18 @@ class TestProjectStatusView:
         assert response.status_code == 404
 
     def test_returns_the_status_report_unmodified(self, client):
+        # The full shape status_report() returns: the gate's verdict plus the
+        # one production state and the one runtime, which every surface reads
+        # instead of picking among metadata, video_spec and the storyboard.
         fake = {
             "video_id": "abc", "recorded": "READY_FOR_REVIEW",
             "verdict": "READY_FOR_REVIEW", "blocking": [], "stale": False,
             "digest_state": "MATCHES",
             "quality": {"assessed": False, "verdict": None, "current": None,
                         "counts": None, "unavailable": []},
+            "state": "READY_FOR_REVIEW",
+            "state_reason": "everything the studio can check has passed",
+            "runtime_seconds": 600.0, "runtime_source": "timeline",
         }
         with patch("apps.projects.views.projects_service.get_status", return_value=fake):
             response = client.get("/api/v1/projects/abc/status/")
@@ -408,6 +415,40 @@ class TestProjectDeleteView:
         assert delete.call_args.args[1] == owner.get_username()
         assert delete.call_args.kwargs["reason"] == "residue"
 
+    def test_the_plan_says_what_goes_and_what_is_kept(self, client):
+        plan = {"video_id": "vid", "title": "T", "deletable": True, "refusals": [],
+                "remove": ["projects/vid"], "keep": [{"path": "library", "why": "shared"}],
+                "cancel_jobs": [], "rescue": []}
+        with patch("apps.engine.services.projects.project.deletion_plan", return_value=plan):
+            response = client.get("/api/v1/projects/vid/deletion/")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["keep"][0]["why"] == "shared"
+        assert "rescue" not in body
+
+    def test_a_running_stage_refuses_deletion_in_the_plan_and_the_delete(self, client):
+        from apps.pipeline.models import PipelineRun
+        PipelineRun.objects.create(video_id="vid", stage="produce",
+                                   client_request_id="00000000-0000-0000-0000-000000000001",
+                                   params={}, status=PipelineRun.STATUS_RUNNING)
+        plan = {"video_id": "vid", "title": None, "deletable": True, "refusals": [],
+                "remove": [], "keep": [], "cancel_jobs": [], "rescue": []}
+        with patch("apps.engine.services.projects.project.deletion_plan", return_value=plan):
+            body = client.get("/api/v1/projects/vid/deletion/").json()
+        assert body["deletable"] is False
+        assert "produce is still running" in body["refusals"][0]
+        with patch("apps.engine.services.projects.project.delete_project") as domain_delete:
+            response = client.delete("/api/v1/projects/vid/",
+                                     {"confirm_video_id": "vid"}, format="json")
+        assert response.status_code == 400
+        domain_delete.assert_not_called()
+
+    def test_an_unknown_project_has_no_plan(self, client):
+        import scripts.project as project
+        with patch("apps.engine.services.projects.project.deletion_plan",
+                   side_effect=project.ProjectError(["no such project: vid"])):
+            assert client.get("/api/v1/projects/vid/deletion/").status_code == 404
+
 
 @pytest.mark.django_db
 class TestResearchInfluenceView:
@@ -523,3 +564,86 @@ class TestProjectOwnerMediaView:
                                   {"music": []}, format="json")
         assert response.status_code == 200
         assert call.call_args[0][1] == {"music": []}
+
+
+@pytest.mark.django_db
+class TestProjectSourcingView:
+    OVERVIEW = {"video_id": "vid", "mode": "automatic", "pictures": {
+        "source": "comfyui", "require_depicted": True, "reason": "r"}, "providers": {}}
+
+    def test_get_relays_the_domain_overview_and_404s_for_unknown(self, client):
+        with patch("apps.engine.services.projects.project.asset_sourcing",
+                   return_value=self.OVERVIEW):
+            assert client.get("/api/v1/projects/vid/sourcing/").json() == self.OVERVIEW
+        with patch("apps.engine.services.projects.project.asset_sourcing", return_value=None):
+            assert client.get("/api/v1/projects/vid/sourcing/").status_code == 404
+
+    def test_put_stores_the_choice_with_the_session_user(self, client, owner):
+        with patch("apps.engine.services.projects.project.set_picture_source",
+                   return_value=self.OVERVIEW) as call:
+            response = client.put("/api/v1/projects/vid/sourcing/", {"mode": "library"},
+                                  format="json")
+        assert response.status_code == 200
+        call.assert_called_once_with("vid", "library", owner.email or owner.get_username())
+        assert client.put("/api/v1/projects/vid/sourcing/", {"mode": "photos"},
+                          format="json").status_code == 400
+
+
+@pytest.mark.django_db
+class TestProjectProfileView:
+    PROFILE = {"niche": "coffee_brewing", "format": "narrated explainer", "audience": "",
+               "style": {"visual": "", "audio": "", "tone": "", "pacing": "brisk",
+                         "editing": "cuts"},
+               "structure": "explainer_slideshow", "narration": "narrated", "origin": "goal",
+               "edited_fields": [], "edited_utc": None, "concept_id": "vid",
+               "shared_concept": False, "pending": None}
+
+    def test_get_returns_the_profile(self, client):
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.get_profile", return_value=self.PROFILE):
+            response = client.get("/api/v1/projects/vid/profile/")
+        assert response.status_code == 200
+        assert response.json()["niche"] == "coffee_brewing"
+
+    def test_put_passes_only_what_was_sent_with_the_editor(self, client):
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.set_profile",
+                   return_value=self.PROFILE) as save:
+            response = client.put("/api/v1/projects/vid/profile/",
+                                  {"style": {"pacing": "brisk"}}, format="json")
+        assert response.status_code == 200
+        assert save.call_args[0] == ("vid", {"style": {"pacing": "brisk"}}, "owner")
+
+    def test_put_refuses_an_unknown_pacing_before_the_domain_layer(self, client):
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.set_profile") as save:
+            response = client.put("/api/v1/projects/vid/profile/",
+                                  {"style": {"pacing": "warp"}}, format="json")
+        assert response.status_code == 400
+        save.assert_not_called()
+
+    def test_a_domain_refusal_is_a_400_with_its_reason(self, client):
+        import scripts.creative_profile as creative_profile
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.get_profile",
+                   side_effect=creative_profile.ProfileError("set its Niche")):
+            response = client.get("/api/v1/projects/vid/profile/")
+        assert response.status_code == 400
+        assert "Niche" in response.json()["detail"]
+
+
+@pytest.mark.django_db
+class TestProjectResearchIntelligenceView:
+    def test_404_until_gathered(self, client):
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.get_intelligence", return_value=None):
+            response = client.get("/api/v1/projects/vid/research/intelligence/")
+        assert response.status_code == 404
+
+    def test_returns_the_artifact(self, client):
+        intel = {"video_id": "vid", "videos": [], "patterns": [], "opportunities": []}
+        with patch("apps.projects.views.projects_service.get_metadata", return_value={"video_id": "vid"}), \
+             patch("apps.projects.views.research_service.get_intelligence", return_value=intel):
+            response = client.get("/api/v1/projects/vid/research/intelligence/")
+        assert response.status_code == 200
+        assert response.json() == intel

@@ -1,0 +1,508 @@
+#!/usr/bin/env bash
+# Content Machine dashboard launcher - the web control centre on this VPS,
+# opened from a phone through an SSH tunnel.
+#
+#   ./dashboard start            Django (:8000) + Vite (:5173) + Celery worker
+#   ./dashboard stop             stop all three, close the session
+#   ./dashboard status           per-service: running, pid, port, health check
+#   ./dashboard logs [api|ui|worker] [-n N] [-f]
+#   ./dashboard restart
+#
+# Both servers bind 127.0.0.1 only, never 0.0.0.0: nothing here is reachable
+# from the internet and the SSH tunnel is the only way in. `start` prints the
+# exact Termux command for that tunnel.
+#
+# The Celery worker is a supervised service here, not a thing somebody
+# remembered to start: every Produce/Research/Render action the UI offers is a
+# PipelineRun row plus a Celery task, and with no worker consuming the queue
+# those rows sit in QUEUED forever while the page shows a job that looks
+# merely slow. It is also why `restart` matters after a dependency upgrade - a
+# long-lived worker holds its imports in memory, so an upgraded Django under a
+# live worker raises ImportError on the next task instead of running it.
+#
+# Only the tmux session named "dash" is ever touched - never `tmux kill-server`,
+# never another session, so a Claude Code session or anything else in tmux is
+# unaffected. A port held by a foreign process is reported, never killed.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HERE"
+
+SESSION="dash"
+BIND="127.0.0.1"
+# Overridable only so a second copy can be exercised beside a running one;
+# the phone instructions always print whatever ports are in effect.
+API_PORT="${DASHBOARD_API_PORT:-8000}"
+UI_PORT="${DASHBOARD_UI_PORT:-5173}"
+TUNNEL_HOST="root@74.208.207.251"
+# The browser URL is localhost, not 127.0.0.1, and the API base below matches
+# it: the Django session cookie is host-only and SameSite=Lax, so page and API
+# have to agree on the hostname or the browser drops the cookie.
+BROWSER_URL="http://localhost:${UI_PORT}"
+API_BASE_URL="http://localhost:${API_PORT}/api/v1"
+DJANGO_SETTINGS_MODULE_DASH="cmweb.settings.dashboard"
+LOG_DIR="$HERE/.dashboard"
+SERVICES="api ui worker"
+# The worker holds no port, so its identity is its Celery node name and this
+# is how `classify` tells our worker from one somebody else started.
+WORKER_NODE="cm-dash"
+WORKER_FULL_NODE="${WORKER_NODE}@$(hostname -s 2>/dev/null || echo localhost)"
+WORKER_MATCH="celery -A cmweb worker"
+
+# --- service table ---------------------------------------------------------
+
+svc_label() {
+    case "$1" in
+        api)    echo "Django API";;
+        ui)     echo "Vite UI   ";;
+        worker) echo "Job worker";;
+    esac
+}
+# Empty for a service that holds no port: `classify` switches on that.
+svc_port()  { case "$1" in api) echo "$API_PORT";; ui) echo "$UI_PORT";; worker) echo "";; esac; }
+svc_dir()   { case "$1" in api|worker) echo "$HERE/webapp";; ui) echo "$HERE/frontend";; esac; }
+svc_log()   { echo "$LOG_DIR/$1.log"; }
+
+svc_health() {
+    case "$1" in
+        api) echo "http://${BIND}:${API_PORT}/api/v1/system/contract/";;
+        ui)  echo "http://${BIND}:${UI_PORT}/";;
+        # Not a URL: `svc_check` reads this name and asks Celery itself.
+        worker) echo "celery:inspect-ping";;
+    esac
+}
+
+# The command each tmux window runs. `exec` replaces the pane's shell so the
+# server is the pane's own process: Ctrl-C reaches it, and the pid tmux
+# reports is the server's parent rather than a stray wrapper shell.
+svc_cmd() {
+    case "$1" in
+        api) printf 'DASHBOARD_UI_PORT=%s DJANGO_SETTINGS_MODULE=%s exec .venv/bin/python manage.py runserver %s:%s' \
+                "$UI_PORT" "$DJANGO_SETTINGS_MODULE_DASH" "$BIND" "$API_PORT";;
+        ui)  printf 'VITE_API_BASE_URL=%s exec npm run dev -- --host %s --port %s --strictPort --clearScreen false' \
+                "$API_BASE_URL" "$BIND" "$UI_PORT";;
+        # A named node: two workers answering as the same default name is how
+        # a duplicate hides, and it makes `inspect ping` ambiguous.
+        worker) printf 'DJANGO_SETTINGS_MODULE=%s exec .venv/bin/celery -A cmweb worker -l info -n %s' \
+                "$DJANGO_SETTINGS_MODULE_DASH" "$WORKER_FULL_NODE";;
+    esac
+}
+
+# --- primitives ------------------------------------------------------------
+
+die() { echo "dashboard: $*" >&2; exit 1; }
+
+session_exists() { tmux has-session -t "=$SESSION" 2>/dev/null; }
+
+# "=name" is tmux's exact-match form. Without it, a target can prefix-match a
+# different session, which is how a script like this eats someone else's work.
+window_exists() { tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null | grep -qx "$1"; }
+
+# These feed $(...) assignments, where a non-zero status under `set -e` and
+# pipefail would end the script; "no answer" is an empty string instead.
+pane_pid() { tmux list-panes -t "=$SESSION:$1" -F '#{pane_pid}' 2>/dev/null | head -1 || true; }
+
+listener_line() { ss -ltnpH "( sport = :$1 )" 2>/dev/null | head -1 || true; }
+
+pid_of_port() { listener_line "$1" | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1 || true; }
+
+describe_pid() {
+    [ -n "${1:-}" ] || { echo "unknown process (no pid visible)"; return; }
+    ps -o pid=,user=,args= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//' | head -1 || true
+}
+
+is_descendant() {  # is_descendant <pid> <ancestor-pid>
+    local pid="${1:-}" ancestor="${2:-}" hops=0
+    [ -n "$pid" ] && [ -n "$ancestor" ] || return 1
+    while [ -n "$pid" ] && [ "$pid" != "0" ] && [ "$pid" != "1" ] && [ "$hops" -lt 24 ]; do
+        [ "$pid" = "$ancestor" ] && return 0
+        pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+        hops=$((hops + 1))
+    done
+    return 1
+}
+
+# pipe-pane records what the terminal saw: CRLF line ends and colour codes.
+clean_log() { sed -u -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r$//' -e 's/\r/\n/g'; }
+
+http_code() { curl -s -o /dev/null -m 4 -w '%{http_code}' "$1" 2>/dev/null || echo "000"; }
+
+# A 401/403 is a healthy API: it answered and enforced session auth.
+http_ok() { case "$1" in 2??|3??|401|403) return 0;; *) return 1;; esac; }
+
+# Every celery process on this machine. `pgrep -f` alone also matches any
+# shell whose command line merely mentions the celery invocation - a wrapper
+# script, another agent's one-liner - so the interpreter is checked too: only
+# a process that *is* python/celery counts as a worker. The forked pool
+# children share the cmdline, so `classify` keeps only the one tmux owns.
+worker_pids() {
+    local pid comm
+    for pid in $(pgrep -f -- "$WORKER_MATCH" 2>/dev/null || true); do
+        comm="$(ps -o comm= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+        case "$comm" in python*|celery*) echo "$pid";; esac
+    done
+}
+
+# Does our own worker node answer? Asked of Celery rather than of a port,
+# because a worker that is alive but wedged still has a live process.
+worker_ping() {
+    local out
+    out="$(cd "$HERE/webapp" && timeout 12 .venv/bin/celery -A cmweb inspect ping \
+            -d "$WORKER_FULL_NODE" -t 8 2>/dev/null || true)"
+    case "$out" in *pong*) echo "PONG";; *) echo "SILENT";; esac
+}
+
+# One health answer per service, in whatever units that service has: an HTTP
+# status for the two servers, a Celery ping for the worker.
+svc_check() {
+    case "$1" in
+        worker) worker_ping;;
+        *)      http_code "$(svc_health "$1")";;
+    esac
+}
+
+svc_check_ok() {
+    case "$1" in
+        worker) [ "$2" = "PONG" ];;
+        *)      http_ok "$2";;
+    esac
+}
+
+# Classify one service. Sets CL_STATE (running|foreign|down), CL_PID, CL_HOLDER.
+#   running - the listener on our port belongs to our own tmux pane
+#   foreign - something else holds the port; we report it and keep our hands off
+#   down    - nothing is listening
+classify() {
+    local svc="$1" port pid pane
+    port="$(svc_port "$svc")"
+    CL_PID=""; CL_HOLDER=""
+    if [ -z "$port" ]; then classify_portless "$svc"; return; fi
+    pid="$(pid_of_port "$port")"
+    if [ -z "$pid" ]; then
+        if [ -n "$(listener_line "$port")" ]; then
+            CL_STATE="foreign"; CL_HOLDER="a process whose pid ss would not show"
+        else
+            CL_STATE="down"
+        fi
+        return
+    fi
+    CL_PID="$pid"
+    pane="$(pane_pid "$svc")"
+    if [ "$pid" = "$pane" ] || is_descendant "$pid" "$pane"; then
+        CL_STATE="running"
+    else
+        CL_STATE="foreign"
+        CL_HOLDER="$(describe_pid "$pid")"
+    fi
+}
+
+# The same three-way answer as classify(), for a service identified by its
+# process rather than by a listening port. "foreign" here is a celery worker
+# this script did not start: it is consuming the same queue, so it is reported
+# loudly and never killed - the owner of that process decides its fate.
+classify_portless() {
+    local svc="$1" pane pid pids
+    pane="$(pane_pid "$svc")"
+    CL_PID=""; CL_HOLDER=""
+    # Captured once, then read as a string: piping this into `head` would
+    # close the pipe early and take the whole script down with SIGPIPE under
+    # `set -o pipefail`.
+    pids="$(worker_pids)"
+    for pid in $pids; do
+        if [ "$pid" = "$pane" ] || is_descendant "$pid" "$pane"; then
+            CL_STATE="running"; CL_PID="$pane"; return
+        fi
+    done
+    pid="${pids%%$'\n'*}"
+    if [ -n "$pid" ]; then
+        CL_STATE="foreign"; CL_PID="$pid"; CL_HOLDER="$(describe_pid "$pid")"
+    else
+        CL_STATE="down"
+    fi
+}
+
+ensure_tools() {
+    command -v ss >/dev/null 2>&1 || die "iproute2's \`ss\` is missing; it is how this script finds port holders."
+    command -v pgrep >/dev/null 2>&1 || die "procps' \`pgrep\` is missing; it is how this script finds the job worker."
+    command -v curl >/dev/null 2>&1 || die "curl is missing; it is how this script health-checks the servers."
+    [ -x "$HERE/webapp/.venv/bin/python" ] || die "webapp/.venv is missing - create it before starting the API."
+    [ -d "$HERE/frontend/node_modules" ] || die "frontend/node_modules is missing - run \`cd frontend && npm install\`."
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "tmux is not installed. Installing it (this is the only change made to the machine)."
+        command -v apt-get >/dev/null 2>&1 || die "no apt-get here; install tmux yourself and re-run."
+        apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux
+        echo "INSTALLED: $(tmux -V). Nothing else was installed."
+    fi
+}
+
+# --- start -----------------------------------------------------------------
+
+start_window() {
+    local svc="$1" log
+    log="$(svc_log "$svc")"
+    # Appended, not truncated: a crashed run's last words survive the restart.
+    printf '\n=== ./dashboard start %s ===\n' "$(date '+%F %T')" >> "$log"
+    # A crashed server's window normally closes with it (its last words stay in
+    # the log); if one lingers, replace it rather than add a second "api".
+    window_exists "$svc" && tmux kill-window -t "=$SESSION:$svc"
+    if session_exists; then
+        tmux new-window -d -t "=$SESSION:" -n "$svc" -c "$(svc_dir "$svc")" "$(svc_cmd "$svc")"
+    else
+        tmux new-session -d -s "$SESSION" -n "$svc" -c "$(svc_dir "$svc")" "$(svc_cmd "$svc")"
+    fi
+    # -o so output keeps flowing to the pane as well as the log file.
+    tmux pipe-pane -o -t "=$SESSION:$svc" "cat >> '$log'"
+}
+
+wait_for_health() {
+    local svc="$1" code tries=0
+    while [ "$tries" -lt 40 ]; do
+        code="$(svc_check "$svc")"
+        if svc_check_ok "$svc" "$code"; then echo "$code"; return 0; fi
+        tries=$((tries + 1))
+        sleep 0.5
+    done
+    echo "$code"
+    return 1
+}
+
+cmd_start() {
+    ensure_tools
+    mkdir -p "$LOG_DIR"
+
+    local svc blocked=0 to_start="" already=""
+    for svc in $SERVICES; do
+        classify "$svc"
+        case "$CL_STATE" in
+            running) already="$already $svc";;
+            foreign)
+                blocked=1
+                if [ -n "$(svc_port "$svc")" ]; then
+                    echo "$(svc_label "$svc"): port $(svc_port "$svc") is already taken by something that is not ours:"
+                else
+                    echo "$(svc_label "$svc"): a Celery worker this script did not start is already consuming the queue:"
+                fi
+                echo "    ${CL_HOLDER:-$(describe_pid "$CL_PID")}"
+                echo "    Left alone. Stop it yourself and run \`./dashboard start\` again."
+                ;;
+            down) to_start="$to_start $svc";;
+        esac
+    done
+
+    if [ "$blocked" = "1" ]; then
+        [ -n "$already" ] && echo "Already running:$already (untouched)."
+        exit 1
+    fi
+
+    if [ -z "${to_start// /}" ]; then
+        echo "Already running:$already - nothing to start."
+        echo
+        cmd_status
+        print_phone_instructions
+        return 0
+    fi
+
+    [ -n "${already// /}" ] && echo "Already running:$already (left as it is)."
+    for svc in ${to_start}; do
+        if [ -n "$(svc_port "$svc")" ]; then
+            echo "Starting $(svc_label "$svc") on ${BIND}:$(svc_port "$svc") in tmux $SESSION:$svc ..."
+        else
+            echo "Starting $(svc_label "$svc") as $WORKER_FULL_NODE in tmux $SESSION:$svc ..."
+        fi
+        start_window "$svc"
+    done
+
+    local failed=0 code
+    for svc in ${to_start}; do
+        if code="$(wait_for_health "$svc")"; then
+            echo "  $(svc_label "$svc") answered $code."
+        else
+            failed=1
+            echo "  $(svc_label "$svc") did not answer in 20s (last: $code). Last log lines:"
+            tail -n 15 "$(svc_log "$svc")" 2>/dev/null | sed 's/^/      /'
+        fi
+    done
+
+    echo
+    cmd_status
+    print_phone_instructions
+    [ "$failed" = "0" ] || exit 1
+}
+
+print_phone_instructions() {
+    cat <<EOF
+
+--- From your phone ------------------------------------------------------
+1. In Termux, once ever:   pkg install openssh
+2. Open the tunnel and leave it running (it forwards both ports):
+
+   ssh -N -L ${UI_PORT}:127.0.0.1:${UI_PORT} -L ${API_PORT}:127.0.0.1:${API_PORT} ${TUNNEL_HOST}
+
+3. In the phone's browser, open:
+
+   ${BROWSER_URL}
+
+Use localhost, not 127.0.0.1: the UI calls the API at
+${API_BASE_URL}, and the login cookie only travels if the
+page and the API agree on the hostname. If the tunnel drops, re-run step 2 -
+the servers keep running here inside tmux.
+--------------------------------------------------------------------------
+EOF
+}
+
+# --- stop ------------------------------------------------------------------
+
+cmd_stop() {
+    command -v tmux >/dev/null 2>&1 || die "tmux is not installed, so nothing was started by this script."
+    local svc ours="" stopped=0 was_open=0
+    session_exists && was_open=1
+
+    for svc in $SERVICES; do
+        classify "$svc"
+        case "$CL_STATE" in
+            running)
+                ours="$ours $svc"
+                echo "Stopping $(svc_label "$svc") (pid $CL_PID) ..."
+                tmux send-keys -t "=$SESSION:$svc" C-c 2>/dev/null || true
+                ;;
+            foreign)
+                if [ -n "$(svc_port "$svc")" ]; then
+                    echo "$(svc_label "$svc"): port $(svc_port "$svc") is held by a foreign process - left running:"
+                else
+                    echo "$(svc_label "$svc"): a Celery worker this script did not start - left running:"
+                fi
+                echo "    ${CL_HOLDER:-$(describe_pid "$CL_PID")}"
+                ;;
+            down) echo "$(svc_label "$svc"): not running.";;
+        esac
+    done
+
+    # Give each server its own shutdown; then escalate only on pids we own.
+    for svc in ${ours}; do
+        local tries=0
+        while [ "$tries" -lt 20 ]; do
+            classify "$svc"
+            [ "$CL_STATE" = "down" ] && break
+            sleep 0.5
+            tries=$((tries + 1))
+        done
+        classify "$svc"
+        if [ "$CL_STATE" = "running" ] && [ -n "$CL_PID" ]; then
+            echo "  $(svc_label "$svc") ignored Ctrl-C; sending TERM to pid $CL_PID."
+            kill -TERM "$CL_PID" 2>/dev/null || true
+            sleep 2
+            classify "$svc"
+            if [ "$CL_STATE" = "running" ] && [ -n "$CL_PID" ]; then
+                echo "  Still up; sending KILL to pid $CL_PID."
+                kill -KILL "$CL_PID" 2>/dev/null || true
+                sleep 1
+            fi
+        fi
+        stopped=1
+    done
+
+    # The session usually closes by itself once both servers exit; kill-session
+    # covers a window that outlived its server. Either way only "dash" goes.
+    session_exists && tmux kill-session -t "=$SESSION"
+    if [ "$was_open" = "1" ]; then
+        echo "Closed tmux session \"$SESSION\"."
+    else
+        echo "tmux session \"$SESSION\" was not open."
+    fi
+
+    for svc in $SERVICES; do
+        classify "$svc"
+        if [ "$CL_STATE" = "running" ]; then
+            if [ -n "$(svc_port "$svc")" ]; then
+                echo "WARNING: $(svc_label "$svc") is still listening on $(svc_port "$svc") (pid $CL_PID)."
+            else
+                echo "WARNING: $(svc_label "$svc") is still running (pid $CL_PID)."
+            fi
+        fi
+    done
+    [ "$stopped" = "1" ] && echo "Stopped."
+    return 0
+}
+
+# --- status ----------------------------------------------------------------
+
+cmd_status() {
+    local svc code state pid port
+    if command -v tmux >/dev/null 2>&1 && session_exists; then
+        echo "tmux session \"$SESSION\": open ($(tmux list-windows -t "=$SESSION" -F '#{window_name}' | tr '\n' ' ' | sed 's/ $//'))"
+    else
+        echo "tmux session \"$SESSION\": not open"
+    fi
+    for svc in $SERVICES; do
+        classify "$svc"
+        state="$CL_STATE"; pid="${CL_PID:--}"; port="$(svc_port "$svc")"
+        local where
+        if [ -n "$port" ]; then where="$BIND:$port"; else where="$WORKER_FULL_NODE"; fi
+        if [ "$state" = "down" ]; then
+            printf '%s  stopped   pid %-7s %-22s  no health check\n' "$(svc_label "$svc")" "-" "$where"
+            continue
+        fi
+        code="$(svc_check "$svc")"
+        if [ "$state" = "foreign" ]; then
+            printf '%s  FOREIGN   pid %-7s %-22s  %-6s  <- not started by ./dashboard\n' \
+                "$(svc_label "$svc")" "$pid" "$where" "$code"
+            echo "            holder: ${CL_HOLDER:-$(describe_pid "$CL_PID")}"
+            continue
+        fi
+        if svc_check_ok "$svc" "$code"; then
+            printf '%s  running   pid %-7s %-22s  %-6s  %s\n' \
+                "$(svc_label "$svc")" "$pid" "$where" "$code" "$(svc_health "$svc")"
+        else
+            printf '%s  UNHEALTHY pid %-7s %-22s  %-6s  <- process alive but no healthy answer\n' \
+                "$(svc_label "$svc")" "$pid" "$where" "$code"
+        fi
+    done
+    echo "logs: $LOG_DIR/{api,ui,worker}.log   (./dashboard logs worker -f)"
+}
+
+# --- logs ------------------------------------------------------------------
+
+cmd_logs() {
+    local want="" lines=40 follow=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            api|ui|worker) want="$1";;
+            -f|--follow) follow=1;;
+            -n) shift; lines="${1:?-n needs a number}";;
+            -n*) lines="${1#-n}";;
+            *) die "logs: unknown argument \"$1\" (use: logs [api|ui|worker] [-n N] [-f])";;
+        esac
+        shift
+    done
+    local targets="${want:-$SERVICES}" svc
+    if [ "$follow" = "1" ]; then
+        [ -n "$want" ] || die "logs -f follows one server: ./dashboard logs api -f"
+        svc="$want"
+        [ -f "$(svc_log "$svc")" ] || die "no log yet at $(svc_log "$svc") - start it first."
+        tail -n "$lines" -f "$(svc_log "$svc")" | clean_log
+        return
+    fi
+    for svc in $targets; do
+        echo "=== $(svc_label "$svc") - last $lines lines of $(svc_log "$svc") ==="
+        if [ -f "$(svc_log "$svc")" ]; then
+            clean_log < "$(svc_log "$svc")" | grep -v "^[[:space:]]*$" | tail -n "$lines"
+        else
+            echo "(no log yet - never started, or the log was cleared)"
+        fi
+        echo
+    done
+}
+
+usage() {
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-status}" in
+    start)   shift; cmd_start "$@";;
+    stop)    shift; cmd_stop "$@";;
+    restart) shift; cmd_stop "$@" || true; echo; cmd_start "$@";;
+    status)  shift; cmd_status "$@";;
+    logs)    shift; cmd_logs "$@";;
+    -h|--help|help) usage;;
+    *) usage; exit 1;;
+esac

@@ -11,6 +11,7 @@
 #   ./content-machine worker <enroll|serve|enqueue|jobs|workers|show|agent>
 #   ./content-machine assets <status|search|select|regenerate|sources>
 #   ./content-machine produce <video-id> --concept-id <id>
+#   ./content-machine contract [--json|--static|--version]
 #   ./content-machine test
 #
 # Everything is delegated to the scripts/ modules; this only fixes the
@@ -37,6 +38,11 @@ fi
 if [ "${1:-}" = "worker" ]; then
     shift
     exec python3 scripts/worker.py "$@"
+fi
+
+if [ "${1:-}" = "contract" ]; then
+    shift
+    exec python3 scripts/contract.py "$@"
 fi
 
 if [ "${1:-}" = "assets" ]; then

@@ -254,3 +254,110 @@ export function CheckIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function HomeIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M3.5 9 10 3.5 16.5 9" />
+      <path d="M5 8v8.5h4v-4.5h2v4.5h4V8" />
+    </svg>
+  );
+}
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M10 4v12M4 10h12" />
+    </svg>
+  );
+}
+
+export function ArrowRightIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 10h12M11 5l5 5-5 5" />
+    </svg>
+  );
+}
+
+export function MusicIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M8 15V4.5l8-1.5V13" />
+      <circle cx="6" cy="15" r="2" />
+      <circle cx="14" cy="13" r="2" />
+    </svg>
+  );
+}
+
+export function VideoIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="2.5" y="5" width="11" height="10" rx="1.6" />
+      <path d="m13.5 9 4-2.5v7l-4-2.5" />
+    </svg>
+  );
+}
+
+export function TrashIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M3.5 5.5h13M8 5.5V4h4v1.5M5 5.5l.8 11h8.4l.8-11" />
+    </svg>
+  );
+}
+
+export function RevisionIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 10a6 6 0 1 0 1.8-4.3" />
+      <path d="M4 3.5v3h3" />
+    </svg>
+  );
+}
+
+export function UploadIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M10 13V3.5M6 7l4-4 4 4" />
+      <path d="M3.5 13v3h13v-3" />
+    </svg>
+  );
+}
+
+export function LightbulbIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M7.5 14.5h5M8 17h4" />
+      <path d="M10 2.5a5 5 0 0 0-3 9c.6.5 1 1.2 1 2V14h4v-.5c0-.8.4-1.5 1-2a5 5 0 0 0-3-9Z" />
+    </svg>
+  );
+}
+
+export function CompassIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="10" cy="10" r="7" />
+      <path d="m12.8 7.2-1.6 4-4 1.6 1.6-4 4-1.6Z" />
+    </svg>
+  );
+}
+
+export function MoreIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="4.5" cy="10" r="0.9" fill="currentColor" />
+      <circle cx="10" cy="10" r="0.9" fill="currentColor" />
+      <circle cx="15.5" cy="10" r="0.9" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ArchiveIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3" y="4" width="14" height="3.5" rx="1" />
+      <path d="M4.5 7.5v8h11v-8M8 10.5h4" />
+    </svg>
+  );
+}

@@ -410,6 +410,7 @@ Target audience: {target_audience}
 Working title pattern: {working_title_pattern}
 Visual direction: {visual_concept}{direction_section}
 Audio direction: {audio_concept}
+{style_section}
 Monetization hypothesis: {monetization_hypothesis}
 Target length: {minutes:.0f} minutes
 {facts_section}{research_section}
@@ -429,6 +430,14 @@ Creative intent: {creative_intent}
 Likes: {likes}
 Dislikes: {dislikes}
 {findings_block}
+"""
+
+# Appended to the research section when a reviewer rejected an earlier cut.
+# Their words, verbatim: the point of a revision is that this pass is
+# different in exactly the ways a person asked for.
+REVISION_FEEDBACK_TEMPLATE = """
+A reviewer watched the previous cut and rejected it. Every note below must be visibly addressed in this version (title excepted unless a note is about it):
+{notes}
 """
 
 # Appended into PROMPT_TEMPLATE only for concepts flagged
@@ -477,12 +486,24 @@ def research_section(brief=None, findings=None):
         f"Sourced/interpreted findings (see the [topic/kind] tag on each line):\n{digest}"
         if digest else "No competitor research findings yet."
     )
-    return RESEARCH_SECTION_TEMPLATE.format(
+    section = RESEARCH_SECTION_TEMPLATE.format(
         creative_intent=brief.get("creative_intent") or "(none given)",
         likes=", ".join(brief.get("likes") or []) or "(none given)",
         dislikes=", ".join(brief.get("dislikes") or []) or "(none given)",
         findings_block=findings_block,
     )
+    notes = [n for n in brief.get("revision_feedback") or [] if n]
+    if notes:
+        section += REVISION_FEEDBACK_TEMPLATE.format(
+            notes="\n".join(f"- {n}" for n in notes))
+    return section
+
+
+def _intelligence_block(intelligence):
+    if not intelligence:
+        return ""
+    import youtube_intel
+    return youtube_intel.prompt_block(intelligence)
 
 
 def _mock_brief(concept):
@@ -568,6 +589,74 @@ def _sdk_python(provider):
 
 
 def _call_llm(provider, prompt):
+    """One LLM completion through a cost-ordered provider chain.
+
+    ``provider`` is LLM_PROVIDER as configured: one name, or a
+    comma-separated list tried in order. A self-hosted Ollama
+    (``OLLAMA_URL``, unset = off) is free, so when it is configured it is
+    always asked first. A provider cooling down after a failure (an
+    exhausted quota, an empty credit balance) is skipped rather than
+    retried on every call, and a paid one is refused once today's estimated
+    spend would pass DAILY_SPEND_LIMIT_USD. If every provider fails the call
+    fails, with each reason - never a silently invented brief.
+    """
+    import provider_health
+    names = [n.strip().lower() for n in (provider or "anthropic").split(",") if n.strip()]
+    if os.environ.get("OLLAMA_URL") and "ollama" not in names:
+        names.insert(0, "ollama")
+    errors = []
+    for name in names:
+        key = f"llm:{name}"
+        ok, why = provider_health.available(key)
+        if ok:
+            ok, why = provider_health.within_budget(key)
+        if not ok:
+            errors.append(f"{name}: {why}")
+            log.warning("LLM %s skipped: %s", name, why)
+            continue
+        try:
+            text = _call_ollama(prompt) if name == "ollama" else _call_sdk(name, prompt)
+        except CreativeError as e:
+            provider_health.record_failure(key, str(e))
+            if len(names) == 1:
+                raise
+            errors.append(str(e))
+            log.warning("%s; trying the next provider", e)
+            continue
+        provider_health.record_spend(key, f"{len(prompt)} prompt chars")
+        provider_health.record_success(key)
+        return text
+    raise CreativeError("every LLM provider failed - " + "; ".join(errors))
+
+
+def _call_ollama(prompt):
+    """A local/self-hosted model through Ollama's HTTP API (stdlib only)."""
+    import urllib.error
+    import urllib.request
+    base = (os.environ.get("OLLAMA_URL") or "").rstrip("/")
+    if not base:
+        raise CreativeError("LLM call failed (ollama): OLLAMA_URL is not set")
+    model = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b-instruct")
+    body = json.dumps({"model": model, "prompt": prompt, "stream": False,
+                       "options": {"temperature": 0.7}}).encode()
+    request = urllib.request.Request(f"{base}/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=int(os.environ.get("OLLAMA_TIMEOUT", "300"))) as r:
+            payload = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raise CreativeError(f"LLM call failed (ollama): HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise CreativeError(f"LLM call failed (ollama): {getattr(e, 'reason', e)}") from e
+    except ValueError as e:
+        raise CreativeError(f"LLM call failed (ollama): malformed reply: {e}") from e
+    text = payload.get("response") or ""
+    if not text.strip():
+        raise CreativeError("LLM call failed (ollama): empty reply")
+    return text
+
+
+def _call_sdk(provider, prompt):
     python = _sdk_python(provider)
     if not python:
         raise CreativeError(
@@ -592,8 +681,14 @@ def _call_llm(provider, prompt):
     return result.stdout
 
 
+def style_section(concept):
+    """The creative style's tone, pacing and editing, as prompt lines."""
+    import creative_profile
+    return creative_profile.style_prompt_lines(concept)
+
+
 def generate_brief(concept, target_seconds, subject_research=None,
-                   research_brief=None, findings=None):
+                   research_brief=None, findings=None, intelligence=None):
     """Title, script, description, image direction and audio mood for one
     concept.
 
@@ -612,7 +707,8 @@ def generate_brief(concept, target_seconds, subject_research=None,
     both optional - a project with neither prompts exactly as it did before
     either existed. Neither is ever required the way subject research is:
     this is additive creative context, not a factual claim the narration
-    depends on.
+    depends on. ``intelligence`` (``youtube_intel.analyze``) adds what the
+    competing videos measurably do, opportunities first.
     """
     if concept.get("requires_subject_research") and not (subject_research or {}).get("facts"):
         raise CreativeError(
@@ -642,8 +738,10 @@ def generate_brief(concept, target_seconds, subject_research=None,
         monetization_hypothesis=concept.get("monetization_hypothesis", ""),
         minutes=(target_seconds or 0) / 60.0,
         facts_section=facts_section,
-        research_section=research_section(research_brief, findings),
+        research_section=research_section(research_brief, findings)
+        + _intelligence_block(intelligence),
         direction_section=direction_section(concept),
+        style_section=style_section(concept),
     )
 
     provider = os.environ.get("LLM_PROVIDER", "anthropic").lower()
@@ -903,7 +1001,7 @@ def generate_visual_direction(concept, scene_count, brief=None,
         viewing_behavior=(concept.get("monetization_hypothesis")
                           or concept.get("publishing_format") or "unknown"),
         scene_count=scene_count,
-        direction_section=direction_section(concept),
+        direction_section=direction_section(concept) + "\n" + style_section(concept),
         research_section=research_section(research_brief, findings),
     )
     if llm is None:

@@ -85,7 +85,9 @@ class WorkerTestCase(unittest.TestCase):
         return record, token
 
     def online(self, worker_id="home-gpu-01"):
-        return worker.heartbeat(worker_id, {"comfyui": "reachable"})
+        """Alive *and* affirming its renderer, the way the real agent beats."""
+        return worker.heartbeat(worker_id, {"comfyui": "reachable",
+                                            "comfyui_reachable": True})
 
     def request(self, prompt="a lit window at night"):
         return generation.GenerationRequest(prompt=prompt, count=1,
@@ -1103,6 +1105,137 @@ class ReadinessTests(WorkerTestCase):
         self.assertNotIn("scratchpad", record["status"])
 
 
+class CapabilityVerificationTests(WorkerTestCase):
+    """Enrolment is intent; only a fresh report is evidence.
+
+    Every path that hands work over - readiness, wait_reason and claim -
+    reads the same tri-state, so a beating machine that has not said its
+    renderer works cannot be announced as ready or given a job.
+    """
+
+    def test_a_beating_worker_that_never_mentions_comfyui_is_unverified(self):
+        self.enroll()
+        worker.heartbeat("home-gpu-01", {"gpu": "GTX 1060"})
+        record = worker.load_workers()[0]
+        self.assertIsNone(worker.capability_verified(record, "comfyui"))
+        self.assertEqual(worker.worker_state(record), worker.ONLINE)
+        report = worker.depicted_readiness()
+        self.assertEqual(report["state"], worker.GPU_CAPABILITY_UNVERIFIED)
+        self.assertIn("has not confirmed ComfyUI", report["detail"])
+
+    def test_an_unprobeable_capability_needs_no_report(self):
+        self.enroll()
+        worker.heartbeat("home-gpu-01", {"gpu": "GTX 1060"})
+        record = worker.load_workers()[0]
+        self.assertTrue(worker.capability_verified(record, "sd15"))
+        self.assertFalse(worker.capability_verified(record, "sdxl"))
+
+    def test_an_unverified_worker_cannot_be_given_the_job(self):
+        self.enroll()
+        worker.heartbeat("home-gpu-01", {"gpu": "GTX 1060"})
+        job = self.enqueue()
+        self.assertEqual(worker.wait_reason(job), worker.WAITING_FOR_CAPABLE_WORKER)
+        claimed, reason = worker.claim("home-gpu-01")
+        self.assertIsNone(claimed)
+        self.assertEqual(reason, "NO_VERIFIED_CAPABILITY")
+        self.assertEqual(worker.load_job(job["job_id"])["attempt"], 0)
+
+    def test_a_worker_whose_renderer_is_down_cannot_be_given_the_job(self):
+        self.enroll()
+        worker.heartbeat("home-gpu-01", {"comfyui": "unavailable: connection refused",
+                                         "comfyui_reachable": False})
+        job = self.enqueue()
+        self.assertEqual(worker.wait_reason(job), worker.WAITING_FOR_CAPABLE_WORKER)
+        self.assertEqual(worker.claim("home-gpu-01")[1], "NO_VERIFIED_CAPABILITY")
+        self.assertEqual(worker.load_job(job["job_id"])["attempt"], 0)
+
+    def test_an_affirmed_worker_is_ready_and_claims(self):
+        self.enroll()
+        self.online()
+        job = self.enqueue()
+        self.assertEqual(worker.wait_reason(job), worker.READY_TO_CLAIM)
+        claimed, reason = worker.claim("home-gpu-01")
+        self.assertEqual(reason, "CLAIMED")
+        self.assertEqual(claimed["job_id"], job["job_id"])
+
+    def test_a_statusless_beat_does_not_refresh_an_older_claim(self):
+        """The beat says the agent lives; it says nothing about ComfyUI."""
+        self.enroll()
+        self.online()
+        later = time.time() + worker.online_seconds() + 5
+        record = worker.load_workers()[0]
+        self.assertIsNone(worker.capability_verified(record, "comfyui", now=later))
+        # A beat with no status moves liveness forward but leaves the
+        # capability claim as old as it was.
+        worker.heartbeat("home-gpu-01")
+        record = worker.load_workers()[0]
+        self.assertEqual(worker.worker_state(record), worker.ONLINE)
+        self.assertIsNone(worker.capability_verified(record, "comfyui", now=later))
+
+    def test_the_view_exposes_what_the_machine_affirms(self):
+        self.enroll()
+        self.online()
+        view = worker.worker_view(worker.load_workers()[0])
+        self.assertTrue(view["verified_capabilities"]["comfyui"])
+        self.assertTrue(view["verified_capabilities"]["sd15"])
+        self.assertIsNotNone(view["status_at"])
+        self.assertLess(view["status_age_seconds"], 5)
+
+
+class RecoveryOnReadTests(WorkerTestCase):
+    """Whoever looks next performs the recovery.
+
+    The control plane reaps on every worker request - and nothing at all
+    while the workstation is away, which is exactly when an abandoned lease
+    needs returning to the queue.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.enroll()
+        self.online()
+        worker._RECOVERED_AT = 0.0
+
+    def _abandon(self):
+        """Claim a job, then let its lease run out."""
+        job = self.enqueue()
+        claimed, _ = worker.claim("home-gpu-01")
+        claimed["lease"]["expires_at_epoch"] = time.time() - 1
+        worker._save_job(claimed)
+        return job["job_id"]
+
+    def test_reading_a_projects_jobs_recovers_an_abandoned_lease(self):
+        self.enqueue("scene", project_id="vid-1")
+        claimed, _ = worker.claim("home-gpu-01")
+        claimed["lease"]["expires_at_epoch"] = time.time() - 1
+        worker._save_job(claimed)
+        views = worker.jobs_for_project("vid-1")
+        self.assertEqual(views[0]["state"], worker.RETRY_WAIT)
+
+    def test_reading_readiness_recovers_too(self):
+        job_id = self._abandon()
+        self.assertIn(worker.load_job(job_id)["state"], worker.LEASED)
+        worker.depicted_readiness()
+        self.assertEqual(worker.load_job(job_id)["state"], worker.RETRY_WAIT)
+
+    def test_the_throttle_only_delays_and_never_skips(self):
+        job_id = self._abandon()
+        worker.recover_due()                      # does the work
+        worker._save_job({**worker.load_job(job_id), "state": worker.CLAIMED,
+                          "lease": {"worker_id": "home-gpu-01", "lease_id": "x",
+                                    "expires_at_epoch": time.time() - 1,
+                                    "expires_at": "then"}})
+        self.assertEqual(worker.recover_due(), [])   # inside the interval
+        later = time.time() + worker.DEFAULT_RECOVER_SECONDS + 1
+        self.assertTrue(worker.recover_due(now=later))
+
+    def test_nothing_about_recovery_is_stored(self):
+        self._abandon()
+        worker.recover_due(force=True)
+        for path in worker.queue_dir().glob("*.json"):
+            self.assertNotIn("recovered_at", path.read_text())
+
+
 class ApiTestCase(WorkerTestCase):
     """The real handler over a real socket, on loopback."""
 
@@ -1120,6 +1253,16 @@ class ApiTestCase(WorkerTestCase):
     def _stop(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def claim(self, token=None):
+        """Claim the way the agent does: the status rides with the request.
+
+        The control plane records it before claiming, so the capability the
+        job needs is affirmed by the same call that asks for work.
+        """
+        return self.call("/v1/claim",
+                         {"status": {"comfyui": "reachable",
+                                     "comfyui_reachable": True}}, token=token)
 
     def call(self, path, payload=None, token=None, method="POST"):
         import urllib.error
@@ -1169,21 +1312,21 @@ class ApiTests(ApiTestCase):
 
     def test_a_claim_hands_over_a_lease_and_the_request(self):
         self.enqueue()
-        status, body = self.call("/v1/claim")
+        status, body = self.claim()
         self.assertEqual(status, 200)
         self.assertEqual(body["job"]["request"]["prompt"], "a lit window at night")
         self.assertTrue(body["job"]["lease_id"])
 
     def test_a_missing_lease_id_is_refused(self):
         self.enqueue()
-        _, body = self.call("/v1/claim")
+        _, body = self.claim()
         status, _ = self.call(f"/v1/jobs/{body['job']['job_id']}/progress",
                               {"state": worker.RUNNING})
         self.assertEqual(status, 400)
 
     def test_an_illegal_state_report_is_refused_over_http(self):
         self.enqueue()
-        _, body = self.call("/v1/claim")
+        _, body = self.claim()
         job = body["job"]
         status, _ = self.call(f"/v1/jobs/{job['job_id']}/progress",
                               {"lease_id": job["lease_id"],

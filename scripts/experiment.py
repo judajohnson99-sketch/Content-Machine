@@ -17,6 +17,7 @@ taken on faith.
 """
 import argparse
 import json
+import os
 import logging
 import re
 import sys
@@ -28,6 +29,7 @@ import generation  # noqa: E402
 import goal as goal_mod  # noqa: E402
 import worker  # noqa: E402
 import project as project_mod  # noqa: E402
+import provider_health  # noqa: E402
 import subject_research  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
@@ -413,6 +415,22 @@ DEFAULT_CONCEPT_KIND = "experiment"
 _GPU_STARTS_NOW = ("worker_ready", "worker_busy")
 
 
+def _llm_status():
+    """The configured writing-model chain and each provider's recent health."""
+    names = [n.strip().lower() for n in (os.environ.get("LLM_PROVIDER") or "anthropic").split(",") if n.strip()]
+    if os.environ.get("OLLAMA_URL") and "ollama" not in names:
+        names.insert(0, "ollama")
+    chain = []
+    for name in names:
+        ok, why = provider_health.available(f"llm:{name}")
+        configured = {"ollama": bool(os.environ.get("OLLAMA_URL")),
+                      "gemini": bool(os.environ.get("GEMINI_API_KEY")),
+                      "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY"))}.get(name, False)
+        chain.append({"name": name, "configured": configured, "paid": name != "ollama",
+                      "ready": configured and ok, "detail": why})
+    return {"chain": chain, "available": any(c["ready"] for c in chain)}
+
+
 def host_capabilities():
     """What this host can do right now, from configuration and the worker
     registry alone.
@@ -436,8 +454,14 @@ def host_capabilities():
     return {
         "depicted_image_providers": depicted,
         "procedural_images": True,
-        "search_provider": search["configured"],
+        # The provider that would answer first, and the whole cost-ordered
+        # chain behind it - so "research" is never a single green light that
+        # hides that only a paid fallback is left.
+        "search_provider": search.get("active") if search["available"] else search["configured"],
         "search_available": search["available"],
+        "search_chain": search.get("chain", []),
+        "llm": _llm_status(),
+        "spend": provider_health.spend_summary(),
         "narration_available": narration["available"],
         "narration": narration,
         "depicted_imagery": {"state": state, "detail": detail,
@@ -479,14 +503,15 @@ def concept_readiness(concept, capabilities):
     if audio != "ok":
         notes.append(AUDIO_CAPABILITY.get(concept.get("audio_source_requirement"), "audio requirement unknown"))
 
-    if not concept.get("requires_subject_research"):
-        research = "n/a"
-    elif capabilities["search_available"]:
+    # Every production is researched; a concept's own flag only adds subject
+    # facts on top of the audience and format sweep.
+    if capabilities["search_available"]:
         research = "ok"
     else:
         research = "blocked"
-        notes.append("Needs source-backed subject research; no SEARCH_PROVIDER is configured, "
-                     "so produce fails closed at the research stage.")
+        notes.append("Every production is researched first, and no research source is "
+                     "available (set SEARCH_PROVIDER=auto with a free YouTube or Brave key), "
+                     "so produce stops at the research stage.")
 
     return {
         "images": images,

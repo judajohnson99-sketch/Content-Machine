@@ -1,43 +1,57 @@
-// The five phases a production moves through, as a person thinks about it.
+// The seven steps a production moves through, as a creator thinks about it:
+// Idea → Research → Direction → Assets → Production → Review → Publish.
 //
-// The pipeline has eight stages (research, creative, storyboard, scenes,
-// visuals, audio, run, produce). That vocabulary is the right one for an
-// operator debugging a run and the wrong one for someone asking "where am
-// I?". This groups them, and derives progress from the artefacts on disk
-// rather than from PipelineRun rows - a stage run from the CLI leaves no row,
-// but it does leave its output, and the artefact is what the gate trusts too.
+// The pipeline has its own stage vocabulary (research, creative, storyboard,
+// scenes, visuals, audio, run, produce). That is the right language for
+// debugging a run and the wrong one for "where am I?". This groups them, and
+// derives progress from the artefacts on disk rather than from PipelineRun
+// rows - a stage run from the CLI leaves no row, but it does leave its
+// output, and the artefact is what the gate trusts too.
 //
 // Presentation only: it computes no verdict and blocks nothing.
 import type { ProjectAssets } from "../types/assets";
-import type { StatusReport } from "../types/project";
+import type { ProjectDetail, StatusReport } from "../types/project";
 import type { LatestRuns } from "../types/pipeline";
+import type { FindingsArtifact } from "../types/research";
 import { isActive } from "../types/pipeline";
 
-export type PhaseId = "direction" | "visuals" | "audio" | "assemble" | "review";
-export type PhaseState = "done" | "active" | "todo" | "blocked";
+export type StepId = "idea" | "research" | "direction" | "assets" | "production" | "review" | "publish";
+export type StepState = "done" | "active" | "todo" | "blocked";
 
-export interface Phase {
-  id: PhaseId;
+export interface Step {
+  id: StepId;
   label: string;
-  /** What this phase produces, in one line. */
+  /** What this step is for, in one line. */
   summary: string;
-  state: PhaseState;
+  state: StepState;
   /** The pipeline stages that make it up, for the technical disclosure. */
   stages: string[];
 }
 
-const SHAPE: { id: PhaseId; label: string; summary: string; stages: string[] }[] = [
-  { id: "direction", label: "Direction", summary: "What this video is, and the plan for it", stages: ["research", "creative", "storyboard"] },
-  { id: "visuals", label: "Visuals", summary: "The imagery each scene is built from", stages: ["scenes", "visuals"] },
-  { id: "audio", label: "Audio", summary: "The composed and mastered soundtrack", stages: ["audio"] },
-  { id: "assemble", label: "Assemble", summary: "The edit, the render and its quality checks", stages: ["run"] },
-  { id: "review", label: "Review", summary: "Your decision on the finished video", stages: [] },
+export const STEP_SHAPE: { id: StepId; label: string; summary: string; stages: string[] }[] = [
+  { id: "idea", label: "Idea", summary: "What this film is, and for whom", stages: [] },
+  { id: "research", label: "Research", summary: "What works in this space, with sources", stages: ["research"] },
+  { id: "direction", label: "Direction", summary: "The look, the pacing and the shot plan", stages: ["creative", "storyboard"] },
+  { id: "assets", label: "Assets", summary: "Pictures and sound for every scene", stages: ["scenes", "visuals", "audio"] },
+  { id: "production", label: "Production", summary: "The edit, the render and its checks", stages: ["run", "produce"] },
+  { id: "review", label: "Review", summary: "Your decision, or notes for a revision", stages: [] },
+  { id: "publish", label: "Publish", summary: "The package, ready to hand off", stages: ["editable"] },
 ];
 
-function stageActive(runs: LatestRuns | undefined, stages: string[]): boolean {
+// Old ?step= values from links written before the seven-step journey.
+const LEGACY_STEP: Record<string, StepId> = {
+  Goal: "idea", Research: "research", "Creative direction": "direction", Media: "assets",
+  Produce: "production", Review: "review", "Finished video": "publish",
+};
+
+export function parseStep(value: string | null): StepId | null {
+  if (!value) return null;
+  if (STEP_SHAPE.some((s) => s.id === value)) return value as StepId;
+  return LEGACY_STEP[value] ?? null;
+}
+
+function stagesActive(runs: LatestRuns | undefined, stages: string[]): boolean {
   if (!runs) return false;
-  // `produce` drives every phase at once; attribute it to whichever phase
-  // is the first unfinished one, which the caller decides, not here.
   return stages.some((s) => {
     const run = (runs as Record<string, unknown>)[s];
     return !!run && isActive(run as never);
@@ -45,46 +59,68 @@ function stageActive(runs: LatestRuns | undefined, stages: string[]): boolean {
 }
 
 export interface ProductionProgress {
-  phases: Phase[];
-  /** The phase the operator is in: the first that is not done. */
-  current: Phase;
+  steps: Step[];
+  /** The step the creator is in: the first that is not done. */
+  current: Step;
   /** True when any stage is in flight. */
   busy: boolean;
+  /** Why research last failed, when it did - research is never silently skipped. */
+  researchError: string | null;
 }
 
 export function deriveProgress(
+  project: ProjectDetail | undefined,
   assets: ProjectAssets | undefined,
   status: StatusReport | undefined,
   runs: LatestRuns | undefined,
+  findings?: FindingsArtifact | null,
 ): ProductionProgress {
-  const done: Record<PhaseId, boolean> = {
+  const researched = !!findings && findings.findings.length > 0;
+  const approved = status?.verdict === "APPROVED" || project?.publish?.approved_by_human === true;
+  const done: Record<StepId, boolean> = {
+    idea: !!project,
+    research: researched,
     direction: !!assets?.storyboard || !!assets?.visual_plan,
-    visuals: (assets?.images.length ?? 0) > 0,
-    audio: !!assets?.audio,
-    assemble: !!assets?.video && status?.verdict !== "DRAFT",
-    review: status?.verdict === "APPROVED",
+    assets: (assets?.images.length ?? 0) > 0 && !!assets?.audio,
+    production: !!assets?.video && !!assets?.qc,
+    review: approved,
+    publish: approved && !!assets?.package && !!assets?.editing?.archive,
   };
+  // Research is required for every production. One that was built without
+  // it (an older production, or research that failed) is a hole the creator
+  // must fill, shown as such - but it does not drag "where am I" back to the
+  // start when later steps already exist.
+  const researchStatus = project?.status ?? {};
+  const researchFailed = !researched && (researchStatus.competitor_research === "FAILED"
+    || researchStatus.subject_research === "FAILED");
+  const researchMissing = !researched && (done.direction || done.production || researchFailed);
 
-  const firstUnfinished = SHAPE.find((p) => !done[p.id]) ?? SHAPE[SHAPE.length - 1];
+  const isDone = (id: StepId) => done[id] || (id === "research" && researchMissing && !researchFailed);
+  const firstUnfinished = STEP_SHAPE.find((s) => !isDone(s.id)) ?? STEP_SHAPE[STEP_SHAPE.length - 1];
   const produceActive = !!runs?.produce && isActive(runs.produce);
 
-  const phases: Phase[] = SHAPE.map((shape) => {
-    let state: PhaseState = done[shape.id] ? "done" : "todo";
-    if (!done[shape.id] && (stageActive(runs, shape.stages) || (produceActive && shape.id === firstUnfinished.id))) {
+  const steps: Step[] = STEP_SHAPE.map((shape) => {
+    let state: StepState = done[shape.id] ? "done" : shape.id === "research" && researchMissing ? "blocked" : "todo";
+    if (state !== "done" && (stagesActive(runs, shape.stages.filter((s) => s !== "produce")) || (produceActive && shape.id === firstUnfinished.id))) {
       state = "active";
     }
-    // Only the phase you are actually in can be "blocked" - a gate blocker
+    // Research the gate says is missing is a hole, not a skip.
+    if (shape.id === "research" && state !== "done" && (status?.blocking ?? []).some((b) => /research/i.test(b))) {
+      state = "blocked";
+    }
+    // Only the step you are actually in can be "blocked" - a gate blocker
     // about audio does not mean Direction went wrong.
-    if (shape.id === firstUnfinished.id && (status?.blocking.length ?? 0) > 0 && state !== "active") {
+    if (shape.id === firstUnfinished.id && (status?.blocking.length ?? 0) > 0 && state === "todo") {
       state = "blocked";
     }
     return { ...shape, state };
   });
 
   return {
-    phases,
-    current: phases.find((p) => p.id === firstUnfinished.id)!,
-    busy: produceActive || SHAPE.some((p) => stageActive(runs, p.stages)),
+    steps,
+    current: steps.find((s) => s.id === firstUnfinished.id)!,
+    busy: produceActive || STEP_SHAPE.some((s) => stagesActive(runs, s.stages)),
+    researchError: researchFailed ? (researchStatus.research_error ?? "Research could not be completed.") : null,
   };
 }
 
@@ -93,7 +129,9 @@ export interface NextAction {
   label: string;
   /** A stage trigger, when the next step is to run something. */
   stage?: "produce" | "research" | "creative" | "storyboard" | "scenes" | "audio" | "visuals" | "run";
-  /** A place to go, when the next step needs a person rather than a run. */
+  /** A step of this production to open, when the next move needs a person. */
+  step?: StepId;
+  /** Somewhere else to go. */
   to?: string;
   why: string;
 }
@@ -107,30 +145,42 @@ export function nextAction(
 
   if (status?.verdict === "READY_FOR_REVIEW") {
     return {
-      label: "Review and decide",
-      to: `/review?project=${videoId}`,
-      why: "Everything the pipeline can check has passed. The decision is yours.",
+      label: "Review the film",
+      step: "review",
+      why: "Everything the studio can check has passed. The decision is yours.",
     };
+  }
+
+  if (progress.researchError) {
+    return {
+      label: "Fix research",
+      step: "research",
+      why: "Research failed, so production stopped there. See why, then run it again.",
+    };
+  }
+
+  if (progress.current.id === "publish") {
+    return { label: "Prepare the hand-off", step: "publish", why: "Approved. Package the edit for publishing." };
   }
 
   if ((status?.blocking.length ?? 0) > 0) {
     return {
-      label: "Resolve what's blocking",
-      to: `/projects/${videoId}#blockers`,
-      why: `${status!.blocking.length} thing${status!.blocking.length === 1 ? "" : "s"} must be settled before this can go to review.`,
+      label: "See what's blocking",
+      step: "review",
+      why: `${status!.blocking.length} thing${status!.blocking.length === 1 ? "" : "s"} to settle before this can be approved.`,
     };
   }
 
   switch (progress.current.id) {
+    case "idea":
+    case "research":
     case "direction":
-      return { label: "Develop the direction", stage: "produce", why: "Research and creative direction come first — everything downstream derives from them." };
-    case "visuals":
-      return { label: "Make the visuals", stage: "scenes", why: "Each scene needs an image before the edit can be assembled." };
-    case "audio":
-      return { label: "Compose the audio", stage: "audio", why: "The soundtrack is composed and mastered from the audio plan." };
-    case "assemble":
-      return { label: "Assemble and render", stage: "run", why: "Build the edit, render it and run the quality checks." };
+      return { label: "Produce", stage: "produce", why: "Research, direction, assets and the edit are built in order; finished work is reused." };
+    case "assets":
+      return { label: "Continue production", stage: "produce", why: "Each scene needs its pictures and the soundtrack before the edit." };
+    case "production":
+      return { label: "Assemble and render", stage: "produce", why: "Build the edit, render it and run the quality checks." };
     default:
-      return null;
+      return { label: "Open the review", to: `/review?project=${videoId}`, why: "" };
   }
 }

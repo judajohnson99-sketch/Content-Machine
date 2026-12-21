@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getResearchBrief, getResearchFindings, saveResearchBrief } from "../api/research";
+import { getProject } from "../api/projects";
 import { ApiError } from "../api/client";
 import type { Finding, FindingKind, SeedReference } from "../types/research";
 import { Badge } from "./ui/Badge";
@@ -58,6 +59,13 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
     queryFn: () => getResearchFindings(videoId),
     refetchInterval: 15_000,
   });
+  const projectQuery = useQuery({
+    queryKey: ["project", videoId],
+    queryFn: () => getProject(videoId),
+  });
+  const researchStatus = projectQuery.data?.status ?? {};
+  const researchFailed = ["competitor_research", "subject_research", "research_question"]
+    .some((key) => researchStatus[key] === "FAILED");
 
   // Load the saved brief into the draft once, and whenever a fresh save
   // lands from elsewhere - but never while the operator has unsaved edits.
@@ -97,7 +105,8 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
     set("seed_references", draft.seed_references.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
 
   const findings = findingsQuery.data;
-  const byTopic = groupByTopic(findings?.findings ?? []);
+  const byTopic = groupByTopic((findings?.findings ?? []).filter((f) => !f.question));
+  const byQuestion = groupByQuestion((findings?.findings ?? []).filter((f) => !!f.question));
 
   return (
     <div className={styles.panel} data-testid="research-panel">
@@ -105,15 +114,13 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
         <InlineSpinner label="Loading research brief…" />
       ) : (
         <>
-          <label className={styles.field}>
+          <div className={styles.field}>
             <span className={styles.label}>Niche</span>
-            <input
-              className={styles.input}
-              value={draft.niche}
-              onChange={(e) => set("niche", e.target.value)}
-              placeholder="e.g. sleep ambience, brown noise"
-            />
-          </label>
+            <span className={styles.muted}>
+              {draft.niche ? draft.niche.replace(/_/g, " ") : "Not set"} · change it under The idea → Niche, format &amp; style,
+              so research, the script and the visuals all follow it.
+            </span>
+          </div>
 
           <label className={styles.field}>
             <span className={styles.label}>Creative intent</span>
@@ -165,22 +172,20 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
 
           <div className={styles.saveRow}>
             <Button
-              variant="primary" size="sm"
+              variant="secondary" size="sm"
               onClick={() => save.mutate()}
               disabled={disabled || save.isPending || !draft.niche.trim()}
             >
               {save.isPending ? "Saving…" : "Save brief"}
             </Button>
-            {briefQuery.data && (
-              <StageActionButton
-                videoId={videoId}
-                stage="research"
-                label="Run / refresh research"
-                params={{ force: true }}
-                disabled={disabled}
-                disabledReason={disabledReason}
-              />
-            )}
+            <StageActionButton
+              videoId={videoId}
+              stage="research"
+              label={findings ? "Research again" : researchFailed ? "Retry research" : "Run research"}
+              params={{ force: true }}
+              disabled={disabled}
+              disabledReason={disabledReason}
+            />
             {save.isSuccess && !dirty && <span className={styles.saveStatus}>Saved.</span>}
             {save.isError && (
               <span className={styles.saveError}>
@@ -202,13 +207,41 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
         )}
       </div>
 
+      {researchFailed && researchStatus.research_error && (
+        <div className={styles.failure} role="alert">
+          <strong>Research failed - production stops here until it succeeds.</strong>
+          <span>{researchStatus.research_error}</span>
+        </div>
+      )}
+      {findings?.reference_only && (
+        <p className={styles.muted} role="note">
+          Background reference only - no web or YouTube source answered, so nothing here says
+          what competing videos do. Connect a Brave or YouTube key (both free) or a SearXNG
+          instance for competitor research.
+        </p>
+      )}
       {findingsQuery.isLoading && <InlineSpinner label="Loading findings…" />}
       {!findingsQuery.isLoading && !findings && (
         <p className={styles.muted}>
-          No findings yet. Save a brief with a niche (and, optionally, seed references),
-          then run research from the Pipeline card - or above, once a brief exists.
+          No findings yet. Every production is researched before it is built - Produce starts
+          with it, or run it now. Channels or videos you admire in the brief make it sharper.
         </p>
       )}
+      {Object.entries(byQuestion).map(([question, items]) => (
+        <div className={styles.topicGroup} key={question}>
+          <span className={styles.topicLabel}>You asked: “{question}”</span>
+          {items.map((f) => (
+            <div className={styles.finding} key={f.finding_id}>
+              <span>{f.statement}</span>
+              {f.source_url && (
+                <span className={styles.findingSource}>
+                  <a href={f.source_url} target="_blank" rel="noreferrer">{f.source_title || f.source_url}</a>
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
       {Object.entries(byTopic).map(([topic, items]) => (
         <div className={styles.topicGroup} key={topic}>
           <span className={styles.topicLabel}>{topic}</span>
@@ -235,6 +268,14 @@ export function ResearchPanel({ videoId, disabled, disabledReason }: Props) {
 
 function splitList(text: string): string[] {
   return text.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function groupByQuestion(findings: Finding[]): Record<string, Finding[]> {
+  const out: Record<string, Finding[]> = {};
+  for (const f of findings) {
+    (out[f.question!] ??= []).push(f);
+  }
+  return out;
 }
 
 function groupByTopic(findings: Finding[]): Record<string, Finding[]> {

@@ -9,6 +9,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import scripts.creative_profile as creative_profile
 import scripts.media as media
 import scripts.project as project
 import scripts.research as research
@@ -28,8 +29,8 @@ from apps.library.serializers import OwnerMediaSelectionSerializer
 from .serializers import (
     SceneRegenerateSerializer, VisualAssetChoiceSerializer, VisualAssetSearchSerializer,
     ProductionGoalSerializer, ProjectCreateSerializer, ProjectDeleteSerializer,
-    ProjectSummarySerializer, ResearchBriefSerializer,
-    ProjectArchiveSerializer,
+    ProjectSummarySerializer, ResearchBriefSerializer, ProfileSerializer,
+    PictureSourceSerializer, ProjectArchiveSerializer,
     StatusReportSerializer,
 )
 
@@ -152,6 +153,49 @@ class ProjectDetailView(APIView):
                 raise ProjectNotFound(str(e)) from e
             raise ValidationError({"detail": str(e)}) from e
         return Response(result)
+
+
+class ProjectSourcingView(APIView):
+    """GET /api/v1/projects/{id}/sourcing/ - how the pictures will be sourced
+    on the next produce, and which sources exist here (ComfyUI, licensed
+    media, the library). PUT {"mode"} - the creator's choice; "automatic"
+    hands the decision back to scripts.project.picture_source_decision."""
+
+    def get(self, request, video_id):
+        overview = projects_service.asset_sourcing(video_id)
+        if overview is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        return Response(overview)
+
+    def put(self, request, video_id):
+        serializer = PictureSourceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        actor = (getattr(request.user, "email", "") or request.user.get_username())
+        try:
+            overview = projects_service.set_picture_source(
+                video_id, serializer.validated_data["mode"], actor)
+        except project.ProjectError as e:
+            if "no such project" in str(e):
+                raise ProjectNotFound(str(e)) from e
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(overview)
+
+
+class ProjectDeletionPlanView(APIView):
+    """GET /api/v1/projects/{id}/deletion/ - what deleting would remove,
+    keep and cancel, and anything that refuses it right now. The same plan
+    scripts.project.delete_project acts on, so the confirmation a person
+    reads is what happens."""
+
+    def get(self, request, video_id):
+        try:
+            plan = projects_service.deletion_plan(video_id)
+        except project.ProjectError as e:
+            if "no such project" in str(e):
+                raise ProjectNotFound(str(e)) from e
+            raise ValidationError({"detail": str(e)}) from e
+        plan.pop("rescue", None)
+        return Response(plan)
 
 
 class ProjectStatusView(APIView):
@@ -311,6 +355,50 @@ class ProjectResearchFindingsView(APIView):
         if findings is None:
             raise NotFound(f"no research findings for {video_id}")
         return Response(findings)
+
+
+class ProjectResearchIntelligenceView(APIView):
+    """GET /api/v1/projects/{id}/research/intelligence/ - what the competing
+    YouTube videos measurably do (scripts.youtube_intel), or 404 until the
+    Research stage has gathered it. Every pattern carries its basis:
+    measured, metadata or inferred."""
+
+    def get(self, request, video_id):
+        if projects_service.get_metadata(video_id) is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        intel = research_service.get_intelligence(video_id)
+        if intel is None:
+            raise NotFound(f"no competitor intelligence for {video_id}")
+        return Response(intel)
+
+
+class ProjectProfileView(APIView):
+    """GET/PUT /api/v1/projects/{id}/profile/ - Niche, Format, Creative Style.
+
+    GET adopts a concept for a production that has none when its niche is
+    known; it never runs a model. PUT applies edits and records what the
+    next Produce must redo (``pending``); nothing is regenerated here.
+    """
+
+    def get(self, request, video_id):
+        if projects_service.get_metadata(video_id) is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        try:
+            return Response(research_service.get_profile(video_id))
+        except creative_profile.ProfileError as e:
+            raise ValidationError({"detail": str(e)}) from e
+
+    def put(self, request, video_id):
+        if projects_service.get_metadata(video_id) is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        serializer = ProfileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        editor = getattr(request.user, "username", None) or "unknown"
+        try:
+            profile = research_service.set_profile(video_id, serializer.validated_data, editor)
+        except creative_profile.ProfileError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(profile)
 
 
 class ProjectQualityReportView(APIView):

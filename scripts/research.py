@@ -673,6 +673,35 @@ def save_brief(video_id, raw):
     return brief
 
 
+def brief_from_concept(concept):
+    """The brief a production gets when nobody wrote one.
+
+    Research is required for every production, not only for the ones that
+    happened to be started from a goal. A catalogue concept already says
+    what its niche and intent are; that is enough to study the space, and
+    an operator can sharpen it with seeds or likes at any time. Topics stay
+    empty for the same reason as ``goal.brief_from_plan``: a derived plan is
+    a hint, not an instruction that must fail the stage by name.
+    """
+    niche = (concept.get("niche") or "").strip()
+    if not niche:
+        raise ResearchError(
+            f"concept {concept.get('id')!r} has no niche to research from")
+    intent = (concept.get("creative_intent") or concept.get("tagline")
+              or concept.get("visual_concept") or "")
+    return {
+        "niche": niche,
+        "creative_intent": " ".join(str(intent).split())[:400] or None,
+        "likes": [],
+        "dislikes": [],
+        "research_topics": [],
+        "seed_references": [],
+        "notes": f"Written automatically from concept {concept.get('id')} so "
+                 "this production is researched like every other. Add channels "
+                 "or videos you admire to sharpen it.",
+    }
+
+
 # --------------------------------------------------------------------------
 # findings - brief-driven competitor/format research, sourced and provenanced
 # --------------------------------------------------------------------------
@@ -803,7 +832,28 @@ def _search_queries(brief):
             queries.append((topic, template.format(niche=niche)))
     if intent:
         queries.append(("concept", f"{niche} {intent} youtube"))
+    # The format sharpens the sweep: "coffee brewing" and "coffee brewing
+    # narrated explainer" find different competitors. Carried in memory by
+    # project.run_research from the production's concept, never saved.
+    fmt = " ".join(str(brief.get("content_format") or "").split()[:8])
+    if fmt:
+        queries.append(("presentation", f"{niche} {fmt} youtube"))
     return queries
+
+
+# Fewer competitor observations than this and background reference research
+# is added, so a production always has *some* sourced grounding.
+MIN_WEB_OBSERVATIONS = 4
+
+
+def _reference_subjects(brief):
+    """Short subject phrases for a reference source: the things the brief
+    says it likes ("rain sounds", "ambient music"), then the niche itself."""
+    subjects = [str(x).strip() for x in brief.get("likes") or [] if str(x).strip()]
+    niche = (brief.get("niche") or "").replace("_", " ").strip()
+    if niche:
+        subjects.append(niche)
+    return list(dict.fromkeys(subjects))[:6]
 
 
 def _seed_queries(brief):
@@ -875,11 +925,22 @@ def cached_search(provider, query, max_results, force=False):
         if cached and cached.get("query") == query:
             return cached.get("results") or [], True
     results = provider.search(query, max_results=max_results)
-    SEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(
-        {"provider": provider.name, "query": query, "cached_utc": utc_now(),
-         "results": results}, indent=2) + "\n")
+    # An empty answer is not cached: with a provider chain, "nobody had
+    # anything today" must not stop a provider configured tomorrow from
+    # being asked.
+    if results:
+        SEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(
+            {"provider": provider.name, "query": query, "cached_utc": utc_now(),
+             "results": results}, indent=2) + "\n")
     return results, False
+
+
+# Providers that answer "what is this subject" rather than "what are the
+# videos in this space doing". Their results are filed as background on the
+# concept, never as an answer to a pacing or thumbnail question they did not
+# address.
+REFERENCE_PROVIDERS = frozenset({"wikipedia"})
 
 
 def _observations_from_results(video_id, results, topic, fallback_to_guess=True):
@@ -888,7 +949,7 @@ def _observations_from_results(video_id, results, topic, fallback_to_guess=True)
         snippet = (r.get("snippet") or "").strip()
         if not r.get("url") or len(snippet) < subject_research.MIN_SNIPPET_CHARS:
             continue
-        resolved = topic
+        resolved = "concept" if r.get("provider") in REFERENCE_PROVIDERS else topic
         if resolved is None and fallback_to_guess:
             resolved = _guess_topic(snippet)
         observations.append(_make_finding(
@@ -916,18 +977,18 @@ def _seed_findings(video_id, ref, query, provider, youtube, force):
                 for statement in described["statements"]], "youtube"
     results, _ = cached_search(
         provider, query, subject_research.DEFAULT_MAX_RESULTS, force=force)
-    return _observations_from_results(video_id, results, "concept"), provider.name
+    used = sorted({r.get("provider") or provider.name for r in results}) or [provider.name]
+    return _observations_from_results(video_id, results, "concept"), "+".join(used)
 
 
 def research_project(video_id, brief, provider=None, force=False, youtube=None):
     """Brief-driven competitor/format findings for one project, cached once.
 
-    Optional and additive, unlike ``subject_research.research_subject``: a
-    project with no brief, or no configured search provider, simply has no
-    findings - callers must not treat that as a pipeline failure the way an
-    unsourced ``requires_subject_research`` concept is. Raises
-    ``ResearchError`` only when a search was attempted and came back too
-    thin to say anything sourced.
+    Required for every production (``project.run_research`` writes a brief
+    from the concept when none exists). Raises ``ResearchError`` whenever no
+    sourced findings can be recorded - no provider, every provider down, or
+    an answer too thin to say anything sourced - and the caller fails the
+    stage with that reason rather than producing an unresearched video.
 
     Two contracts, deliberately different:
 
@@ -959,17 +1020,40 @@ def research_project(video_id, brief, provider=None, force=False, youtube=None):
     if not queries and not seeds:
         raise ResearchError("brief has no niche or seed references to research from")
 
+    # Competitor questions go to web/YouTube providers only; a reference
+    # source (Wikipedia) answers "what is this", not "what do these videos
+    # do", so it is asked separately below about the brief's own subjects.
+    reference = None
+    if isinstance(provider, subject_research.FallbackSearchProvider):
+        reference = provider.subset(REFERENCE_PROVIDERS, keep=True)
+        provider = provider.subset(REFERENCE_PROVIDERS, keep=False)
+        if not provider.configured():
+            log.warning("research: no web or YouTube search provider is configured; "
+                        "competitor questions are skipped and only background "
+                        "reference research runs. %s", provider.setup_hint())
+            queries = []
+
     observations, covered, uncovered, providers_used = [], [], [], set()
+    seen_ids = set()   # one page can answer several queries; count it once
+    search_errors = []
     for topic, query in queries:
         try:
             results, from_cache = cached_search(
                 provider, query, subject_research.DEFAULT_MAX_RESULTS, force=force)
         except subject_research.SearchError as e:
-            raise ResearchError(f"search failed for {query!r}: {e}") from e
-        found = _observations_from_results(video_id, results, topic)
+            # Every web provider is down or cooling off: stop asking (each
+            # retry could be a paid call) and fall through to reference
+            # research. Recorded, and fatal below if nothing at all is found.
+            search_errors.append(f"{query!r}: {e}")
+            log.warning("research: competitor search unavailable (%s); "
+                        "continuing with reference research", e)
+            uncovered.extend(t for t, _ in queries if t not in covered)
+            break
+        found = [o for o in _observations_from_results(video_id, results, topic)
+                 if o["finding_id"] not in seen_ids and not seen_ids.add(o["finding_id"])]
         if found:
             covered.append(topic)
-            providers_used.add(provider.name)
+            providers_used.update(r.get("provider") or provider.name for r in results)
             observations.extend(found)
         else:
             uncovered.append(topic)
@@ -999,6 +1083,24 @@ def research_project(video_id, brief, provider=None, force=False, youtube=None):
         seed_coverage.append({"type": ref.get("type"), "value": label,
                               "provider": source, "findings": len(found)})
 
+    web_observations = len(observations)
+    if reference is not None and reference.configured() and web_observations < MIN_WEB_OBSERVATIONS:
+        for subject in _reference_subjects(brief):
+            try:
+                results, _ = cached_search(reference, subject, 2, force=force)
+            except subject_research.SearchError as e:
+                log.warning("research: reference lookup for %r failed: %s", subject, e)
+                continue
+            found = [o for o in _observations_from_results(video_id, results, "concept")
+                     if o["finding_id"] not in seen_ids and not seen_ids.add(o["finding_id"])]
+            if found:
+                providers_used.update(r.get("provider") or reference.name for r in results)
+                observations.extend(found)
+
+    if len(observations) < subject_research.MIN_SOURCES and search_errors:
+        raise ResearchError(
+            f"search failed for {search_errors[0]} and reference research found "
+            f"only {len(observations)} sourced finding(s)")
     if len(observations) < subject_research.MIN_SOURCES:
         raise ResearchError(
             f"only {len(observations)} adequately-sourced finding(s) across "
@@ -1015,9 +1117,112 @@ def research_project(video_id, brief, provider=None, force=False, youtube=None):
         "topics_requested": requested_topics(brief),
         "topics_covered": sorted(set(covered)),
         "topics_uncovered": sorted(set(uncovered)),
+        # True when no web/YouTube source answered: what exists is background
+        # on the subject, not evidence about competing videos.
+        "reference_only": web_observations == 0,
         "seed_coverage": seed_coverage,
         "findings": findings,
     }
+    FINDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    findings_path(video_id).write_text(json.dumps(artifact, indent=2) + "\n")
+    return artifact
+
+
+MAX_QUESTION_CHARS = 300
+
+
+def research_question(video_id, question, provider=None, force=False):
+    """Answer one question the creator asked, and add it to the findings.
+
+    Research on demand, at any step: "what do the best rain videos do with
+    thunder?" is searched as asked, and every sourced answer is filed as an
+    observation beside the brief's own sweep, so directives re-derived
+    afterwards can act on it. Web/YouTube sources are asked first; a
+    reference source answers only when they have nothing. A question that
+    finds no sourced answer raises rather than recording an empty one.
+
+    Needs existing findings to extend - the caller runs the brief's sweep
+    first, so a question never stands in for the research itself.
+    """
+    question = " ".join(str(question or "").split())[:MAX_QUESTION_CHARS]
+    if len(question) < 4:
+        raise ResearchError("ask a question of at least a few words")
+    artifact = load_findings(video_id)
+    if artifact is None:
+        raise ResearchError("run this production's research before asking follow-up questions")
+    provider = provider if provider is not None else subject_research._select_provider()
+    if provider is None or not provider.configured():
+        raise ResearchError(
+            "no search provider is configured to answer the question. "
+            "Set SEARCH_PROVIDER (auto uses every free source configured).")
+    chains = [provider]
+    if isinstance(provider, subject_research.FallbackSearchProvider):
+        web = provider.subset(REFERENCE_PROVIDERS, keep=False)
+        reference = provider.subset(REFERENCE_PROVIDERS, keep=True)
+        chains = [c for c in (web, reference) if c.configured()]
+
+    seen = {f["finding_id"] for f in artifact.get("findings") or []}
+    found, used, errors = [], set(), []
+    for chain in chains:
+        try:
+            results, _ = cached_search(
+                chain, question, subject_research.DEFAULT_MAX_RESULTS, force=force)
+        except subject_research.SearchError as e:
+            errors.append(str(e))
+            continue
+        found = [o for o in _observations_from_results(video_id, results, None)
+                 if o["finding_id"] not in seen and not seen.add(o["finding_id"])]
+        if found:
+            used.update(r.get("provider") or chain.name for r in results)
+            break
+    if not found:
+        why = f" ({errors[0]})" if errors else ""
+        raise ResearchError(f"no sourced answer found for {question!r}{why}")
+
+    for observation in found:
+        observation["question"] = question
+    artifact["findings"] = (artifact.get("findings") or []) + found
+    artifact.setdefault("questions", []).append({
+        "question": question, "asked_utc": utc_now(),
+        "provider": "+".join(sorted(used)), "findings": len(found)})
+    artifact["researched_utc"] = utc_now()
+    findings_path(video_id).write_text(json.dumps(artifact, indent=2) + "\n")
+    return artifact
+
+
+def merge_findings(video_id, new_findings, provider_label, brief=None, extra=None):
+    """Add findings from another source to this project's artifact.
+
+    Creates the artifact when the brief's sweep produced none (competitor
+    intelligence can stand on its own), and otherwise appends, skipping any
+    finding already present. ``extra`` keys are set on the artifact.
+    """
+    artifact = load_findings(video_id)
+    if artifact is None:
+        artifact = {
+            "video_id": video_id,
+            "brief_niche": (brief or {}).get("niche"),
+            "provider": provider_label,
+            "researched_utc": utc_now(),
+            "topics_requested": requested_topics(brief or {}),
+            "topics_covered": [],
+            "topics_uncovered": [],
+            "reference_only": False,
+            "seed_coverage": [],
+            "findings": [],
+        }
+    seen = {f["finding_id"] for f in artifact.get("findings") or []}
+    added = [f for f in new_findings if f["finding_id"] not in seen]
+    artifact["findings"] = (artifact.get("findings") or []) + added
+    if added:
+        providers = set(str(artifact.get("provider") or "").split("+")) - {""}
+        artifact["provider"] = "+".join(sorted(providers | {provider_label}))
+        artifact["topics_covered"] = sorted(set(artifact.get("topics_covered") or [])
+                                            | {f["topic"] for f in added})
+        artifact["topics_uncovered"] = sorted(set(artifact.get("topics_uncovered") or [])
+                                              - {f["topic"] for f in added})
+        artifact["reference_only"] = False
+    artifact.update(extra or {})
     FINDINGS_DIR.mkdir(parents=True, exist_ok=True)
     findings_path(video_id).write_text(json.dumps(artifact, indent=2) + "\n")
     return artifact
@@ -1048,10 +1253,16 @@ def findings_digest(findings, max_per_topic=3):
     by_topic = {}
     for f in findings["findings"] if isinstance(findings, dict) else findings:
         by_topic.setdefault(f["topic"], []).append(f)
+    # Measured evidence first within a topic: a count from YouTube's own data
+    # outranks a web snippet, which outranks this project's own reading.
+    rank = {"measured": 0, "metadata": 1}
+    for items in by_topic.values():
+        items.sort(key=lambda f: (rank.get(f.get("basis"), 2),
+                                  f.get("kind") != "observation"))
     lines = []
     for topic in sorted(by_topic):
         for f in by_topic[topic][:max_per_topic]:
-            tag = f["kind"]
+            tag = f["kind"] + (f"/{f['basis']}" if f.get("basis") else "")
             lines.append(f"- [{topic}/{tag}] {f['statement']}")
     return "\n".join(lines)
 

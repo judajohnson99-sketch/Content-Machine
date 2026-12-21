@@ -1,33 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getProject, getProjectStatus } from "../../api/projects";
 import { listRuns } from "../../api/pipeline";
 import { getAssets } from "../../api/assets";
+import { getResearchFindings } from "../../api/research";
 import { listProjectGpuJobs } from "../../api/system";
 import { StatusBadge } from "../../components/StatusBadge";
 import { StageActionButton } from "../../components/StageActionButton";
 import { PipelineStageGraph } from "../../components/PipelineStageGraph";
 import { DeliverablePanel } from "../../components/DeliverablePanel";
 import { AssetsPanel } from "../../components/AssetsPanel";
-import { OwnMediaPanel } from "../../components/OwnMediaPanel";
+import { AssetSourcingPanel } from "../../components/AssetSourcingPanel";
 import { SceneSourcingPanel } from "../../components/SceneSourcingPanel";
 import { ReviewPanel } from "../../components/ReviewPanel";
-import { DiscoverMedia } from "../../components/DiscoverMedia";
 import { ResearchPanel } from "../../components/ResearchPanel";
+import { ResearchDock } from "../../components/ResearchDock";
 import { ResearchInfluencePanel } from "../../components/ResearchInfluencePanel";
-import { DeleteProduction } from "../../components/DeleteProduction";
+import { CreativeProfilePanel } from "../../components/CreativeProfilePanel";
+import { CompetitorIntelPanel } from "../../components/CompetitorIntelPanel";
+import { getSourcing } from "../../api/projects";
 import { GpuJobsPanel } from "../../components/GpuJobsPanel";
 import { ProductionHeader } from "../../components/ProductionHeader";
 import { BlockersPanel } from "../../components/BlockersPanel";
 import { QualityPanel } from "../../components/QualityPanel";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { EmptyState, ErrorState, SkeletonRows } from "../../components/ui/States";
-import { CheckCircleIcon, FilmIcon, GpuIcon, ImageIcon } from "../../components/ui/icons";
+import { FilmIcon, GpuIcon } from "../../components/ui/icons";
 import { isActive, PIPELINE_STAGES } from "../../types/pipeline";
 import type { LatestRuns, PipelineRun } from "../../types/pipeline";
 import { isGpuJobActive, isGpuJobWaiting } from "../../types/system";
-import { isReviewable } from "../../lib/projectStatus";
+import { deriveProgress, parseStep, STEP_SHAPE, type StepId } from "../../lib/projectPhase";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import styles from "./WorkspacePage.module.css";
 
@@ -36,7 +39,7 @@ function anyStageActive(runs: LatestRuns | undefined): boolean {
   return Object.values(runs).some(isActive);
 }
 
-// The run the operator most needs to see: whatever is in flight, else the
+// The run the creator most needs to see: whatever is in flight, else the
 // most recently finished one. Purely a choice of which PipelineRun row to
 // show - its status/message are the backend's words, not re-derived.
 function focusRun(runs: LatestRuns | undefined): PipelineRun | null {
@@ -49,17 +52,17 @@ function focusRun(runs: LatestRuns | undefined): PipelineRun | null {
 
 const STAGE_LABEL = Object.fromEntries(PIPELINE_STAGES.map((s) => [s.stage, s.label])) as Record<string, string>;
 STAGE_LABEL.produce = "Produce";
+STAGE_LABEL.editable = "Editable project";
+
+const BUSY_REASON = "Another operation is already in progress for this production.";
 
 export function WorkspacePage() {
   const { videoId } = useParams<{ videoId: string }>();
   const queryClient = useQueryClient();
   const [search, setSearch] = useSearchParams();
-  const steps = ["Goal", "Research", "Creative direction", "Media", "Produce", "Review", "Finished video"];
-  const step = steps.includes(search.get("step") ?? "") ? search.get("step")! : "Produce";
   // null = automatic (scripts.project.produce_uses_scenes decides);
-  // true/false = the operator's explicit override, sent as `scenes`.
+  // true/false = the creator's explicit override, sent as `scenes`.
   const [scenesOverride, setScenesOverride] = useState<boolean | null>(null);
-  const [imageSource, setImageSource] = useState<"automatic" | "generated" | "procedural">("automatic");
   const [showLog, setShowLog] = useState(false);
 
   const projectQuery = useQuery({
@@ -79,7 +82,7 @@ export function WorkspacePage() {
     queryKey: ["pipeline-runs", videoId],
     queryFn: () => listRuns(videoId!),
     enabled: !!videoId,
-    // Poll fast while something is in flight so the graph feels live;
+    // Poll fast while something is in flight so the journey feels live;
     // fall back to a slow trickle otherwise (a CLI run on the same
     // project still needs to be reflected eventually).
     refetchInterval: (query) => (anyStageActive(query.state.data) ? 2_500 : 15_000),
@@ -92,6 +95,21 @@ export function WorkspacePage() {
     refetchInterval: 15_000,
   });
 
+  const findingsQuery = useQuery({
+    queryKey: ["research-findings", videoId],
+    queryFn: () => getResearchFindings(videoId!),
+    enabled: !!videoId,
+  });
+
+  // The picture source is stored on the production (Assets step); Produce
+  // reads it there rather than keeping a second copy in this page.
+  const sourcingQuery = useQuery({
+    queryKey: ["sourcing", videoId],
+    queryFn: () => getSourcing(videoId!),
+    enabled: !!videoId,
+    refetchInterval: 30_000,
+  });
+
   const gpuQuery = useQuery({
     queryKey: ["gpu-jobs", videoId],
     queryFn: () => listProjectGpuJobs(videoId!),
@@ -102,15 +120,14 @@ export function WorkspacePage() {
   const busy = anyStageActive(runsQuery.data);
   const wasBusy = useRef(false);
   // When a run finishes, whatever it produced (render, assets, verdict,
-  // title) is on disk now - refetch immediately rather than waiting for
-  // each panel's own poll interval.
+  // title, research) is on disk now - refetch immediately rather than
+  // waiting for each panel's own poll interval.
   useEffect(() => {
     if (wasBusy.current && !busy && videoId) {
-      queryClient.invalidateQueries({ queryKey: ["project-assets", videoId] });
-      queryClient.invalidateQueries({ queryKey: ["project", videoId] });
-      queryClient.invalidateQueries({ queryKey: ["project-status", videoId] });
+      for (const key of ["project-assets", "project", "project-status", "gpu-jobs", "research-findings", "research-influence", "research-intelligence", "profile", "review-decisions", "sourcing", "owner-media"]) {
+        queryClient.invalidateQueries({ queryKey: [key, videoId] });
+      }
       queryClient.invalidateQueries({ queryKey: ["projects"] });
-      queryClient.invalidateQueries({ queryKey: ["gpu-jobs", videoId] });
     }
     wasBusy.current = busy;
   }, [busy, videoId, queryClient]);
@@ -133,10 +150,17 @@ export function WorkspacePage() {
   const assets = assetsQuery.data;
   const status = statusQuery.data;
   const project = projectQuery.data;
+  const progress = deriveProgress(project, assets, status, runsQuery.data, findingsQuery.data);
+  // Open on the step the creator is in, unless they chose one.
+  const step: StepId = parseStep(search.get("step")) ?? progress.current.id;
+  const goTo = (next: StepId) => {
+    setSearch({ step: next }, { replace: false });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const waitingForGpu = !!focus && focus.status === "NEEDS_ATTENTION" && !!focus.data?.waiting_for_gpu;
   const gpuLanded = waitingForGpu && gpuQuery.data !== undefined && gpuOpen === 0;
   const gpuFailed = (gpuQuery.data ?? []).filter((j) => j.state === "FAILED");
-  const currentStage = focus ? STAGE_LABEL[focus.stage] ?? focus.stage : null;
   const fullLengthSeconds = project?.experiment?.full_length_seconds ?? null;
   // An excerpt only while it is actually shorter than what it is meant to be:
   // once it has been produced at full length the flag on disk is stale, and
@@ -145,179 +169,281 @@ export function WorkspacePage() {
     !!fullLengthSeconds &&
     (project?.duration_seconds ?? 0) > 0 &&
     (project?.duration_seconds ?? 0) < fullLengthSeconds - 1;
+  const stepIndex = STEP_SHAPE.findIndex((s) => s.id === step);
+  const prevStep = STEP_SHAPE[stepIndex - 1];
+  const nextStep = STEP_SHAPE[stepIndex + 1];
+
+  if (projectQuery.isError) {
+    return (
+      <ErrorState
+        title="Couldn't open this production"
+        where={`GET /api/v1/projects/${videoId}/`}
+        description={(projectQuery.error as Error).message}
+        hint="It may have been deleted, or the link is wrong. Productions live in the Studio."
+        action={<Link to="/" className={styles.textLink}>Back to the Studio</Link>}
+      />
+    );
+  }
+
+  const pictures = sourcingQuery.data?.pictures;
+  const produceControls = (
+    <div className={styles.produceControls}>
+      <div className={styles.field}>
+        <span className={styles.fieldLabel}>Pictures</span>
+        <button type="button" className={styles.sourceSummary} onClick={() => goTo("assets")} title="Change how pictures are sourced">
+          {pictures ? pictures.reason : "Checking…"}
+        </button>
+      </div>
+      <label className={styles.field}>
+        <span className={styles.fieldLabel}>Shot planning</span>
+        <select
+          className={styles.select}
+          value={scenesOverride === null ? "auto" : scenesOverride ? "scenes" : "plates"}
+          onChange={(e) => setScenesOverride(e.target.value === "auto" ? null : e.target.value === "scenes")}
+          disabled={busy}
+          aria-label="Image mode"
+        >
+          <option value="auto">Automatic</option>
+          <option value="scenes">One image per storyboard scene</option>
+          <option value="plates">A single plate set</option>
+        </select>
+      </label>
+      <StageActionButton
+        videoId={videoId}
+        stage="produce"
+        label={waitingForGpu ? "Resume production" : "Produce"}
+        params={scenesOverride === null ? {} : { scenes: scenesOverride }}
+        disabled={busy || pictures?.source === "blocked"}
+        disabledReason={pictures?.source === "blocked" ? pictures.reason : BUSY_REASON}
+        size="md"
+      />
+    </div>
+  );
 
   return (
     <div className={styles.page}>
-      <div className={styles.topBar}>
-        <Link to="/" className={styles.backLink}>&larr; Dashboard</Link>
-        {status && isReviewable(status.verdict) && (
-          <Link to={`/review?project=${videoId}`} className={styles.reviewLink}>
-            <CheckCircleIcon width={16} height={16} /> Open in Review Center
-          </Link>
-        )}
-      </div>
+      <ProductionHeader
+        videoId={videoId}
+        project={project}
+        assets={assets}
+        status={status}
+        progress={progress}
+        step={step}
+        onStep={goTo}
+      />
 
-      {!projectQuery.isError && (
-        <ProductionHeader
-          videoId={videoId}
-          project={project}
-          assets={assets}
-          status={status}
-          runs={runsQuery.data}
-          compact
-        />
-      )}
-
-      {projectQuery.isError && (
-        <ErrorState
-          title="Failed to load project"
-          where={`GET /api/v1/projects/${videoId}/`}
-          description={(projectQuery.error as Error).message}
-          hint="A 404 means no such project directory exists under projects/. Check the id in the URL or create the production from the catalogue."
-          action={<Link to="/projects/new" className={styles.reviewLink}>Start a new production</Link>}
-        />
-      )}
-
-      <nav className={styles.steps} aria-label="Production steps">{steps.map((label, index) => <button key={label} type="button" aria-current={step === label ? "step" : undefined} className={`${styles.step} ${step === label ? styles.selectedStep : ""}`} onClick={() => setSearch({ step: label })}><span>{String(index + 1).padStart(2, "0")}</span>{label}</button>)}</nav>
       {projectQuery.isLoading ? (
         <SkeletonRows count={5} />
-      ) : projectQuery.isError ? null : (
+      ) : (
         <div className={styles.workstation}>
-          {/* ---- Main creative canvas ---- */}
-          <div className={styles.canvasCol}>
-            {(step === "Produce" || step === "Finished video") && <Card padded={false} className={styles.canvasCard}>
-              <div className={styles.canvasHead}>
-                <CardHeader
-                  eyebrow="Deliverable"
-                  title={assets?.video ? "Your film, coming to life" : assets?.images.length ? "Production imagery" : "Room for your vision"}
-                  description={
-                    assets?.video
-                      ? `Latest preview · ${formatDateTime(assets.video.modified_utc)}`
-                      : assets?.images.length
-                        ? `${assets.images.length} images ready to shape your film.`
-                        : "Choose your media or let the creative direction guide production."
+          <div className={styles.canvasCol} key={step}>
+            {step === "idea" && (
+              <>
+                <Section title="The idea" lede="What you asked for, and how the studio understood it.">
+                  <dl className={styles.facts}>
+                    <Fact label="In your words">{project?.experiment?.goal_text || <span className={styles.muted}>Started from the catalogue, not a sentence.</span>}</Fact>
+                    <Fact label="Working title">{project?.selected_title || "—"}</Fact>
+                    <Fact label="Length">
+                      {fullLengthSeconds ? `${Math.round(fullLengthSeconds / 60)} minutes` : project?.duration_seconds ? `${Math.round(project.duration_seconds / 60)} minutes` : "—"}
+                      {isExcerpt && <span className={styles.muted}> · an excerpt exists so far</span>}
+                    </Fact>
+                    <Fact label="Created">{formatDateTime((project as { created_utc?: string } | undefined)?.created_utc)}</Fact>
+                  </dl>
+                </Section>
+                <Section
+                  title="Niche, format & style"
+                  lede="How the studio understood this production. Change anything here - research, the script, the imagery, the sound and the edit all follow it on the next Produce."
+                >
+                  <CreativeProfilePanel videoId={videoId} disabled={busy} />
+                </Section>
+                {isExcerpt && fullLengthSeconds && (
+                  <Section title="This is an excerpt" lede={`What exists is ${Math.round(project?.duration_seconds ?? 0)}s of a production meant to run ${Math.round(fullLengthSeconds / 60)} minutes. Producing at full length re-plans the shots and reuses every image already made.`}>
+                    <StageActionButton
+                      videoId={videoId}
+                      stage="produce"
+                      label={`Produce at full length (${Math.round(fullLengthSeconds / 60)} min)`}
+                      params={{ duration: fullLengthSeconds }}
+                      disabled={busy}
+                      disabledReason={BUSY_REASON}
+                      size="md"
+                    />
+                  </Section>
+                )}
+              </>
+            )}
+
+            {step === "research" && (
+              <>
+                <Section
+                  title="Research"
+                  lede="What this film should feel like, who does it well, and what the evidence says. Findings set pacing, movement, dissolves and the sound layers - not just the words."
+                >
+                  <ResearchPanel videoId={videoId} disabled={busy} disabledReason={BUSY_REASON} />
+                </Section>
+                <Section
+                  title="Competitor analysis"
+                  lede="The YouTube videos this one will compete with: their reach, runtime, titles, thumbnails and what their viewers say. Paste any YouTube link into Ask research to study it too."
+                >
+                  <CompetitorIntelPanel
+                    videoId={videoId}
+                    state={project?.status?.youtube_intelligence ?? null}
+                    error={project?.status?.youtube_intelligence_error ?? null}
+                  />
+                </Section>
+              </>
+            )}
+
+            {step === "direction" && (
+              <>
+                <Section
+                  title="Creative direction"
+                  lede="Your brief and the sourced findings become a visual direction and a shot plan. Re-develop either at any time; later steps reuse what still fits."
+                  actions={
+                    <div className={styles.actionRow}>
+                      <StageActionButton videoId={videoId} stage="creative" label="Develop direction" params={{ force: true }} disabled={busy} disabledReason={BUSY_REASON} variant="secondary" size="md" />
+                      <StageActionButton videoId={videoId} stage="storyboard" label="Re-plan the shots" params={{ force: true }} disabled={busy} disabledReason={BUSY_REASON} variant="secondary" size="md" />
+                    </div>
                   }
-                />
-              </div>
-              <div className={styles.canvas}>
-                {assetsQuery.isLoading && <SkeletonRows count={3} />}
-                {assets && (assets.video || assets.images.length > 0 ? (
-                  <DeliverablePanel videoId={videoId} />
-                ) : (
-                  <EmptyState
-                    icon={<FilmIcon width={24} height={24} />}
-                    title="No media yet"
-                    description="Your pictures, sound and finished film will appear here. Choose Produce to bring them together."
-                  />
-                ))}
-              </div>
-            </Card>}
+                >
+                  <ResearchInfluencePanel videoId={videoId} />
+                </Section>
+              </>
+            )}
 
-            {(step === "Produce" || step === "Finished video") && <Card id="quality">
-              <CardHeader
-                eyebrow="Perceptual quality"
-                title="Does it look and sound right for what it is?"
-                description="Measured against this production's own intent - darkness, stillness and a steady bed are what a sleep video is for. Findings inform review; only objective defects block it."
-                actions={
-                  <StageActionButton
+            {step === "assets" && (
+              <>
+                <Section
+                  title="Pictures & sound"
+                  lede="Content Machine sources everything by default. Override it here: generate with ComfyUI, bring in licensed media, or choose from your own library."
+                  actions={<Link to={`/media?project=${encodeURIComponent(videoId)}`} className={styles.textLink}>Open the library</Link>}
+                >
+                  <AssetSourcingPanel
                     videoId={videoId}
-                    stage="quality"
-                    label="Re-assess"
-                    disabled={busy || !assets?.video}
-                    disabledReason={busy ? "Another operation is already in progress for this project." : "Render the video first."}
+                    busy={busy}
+                    busyReason={BUSY_REASON}
+                    hasStoryboard={!!assets?.storyboard}
+                    searchHint={project?.experiment?.goal_text || project?.selected_title || ""}
                   />
-                }
-              />
-              <QualityPanel videoId={videoId} assessedAt={status?.quality?.generated_utc ?? null} />
-            </Card>}
+                </Section>
+                <Section
+                  title="Scene by scene"
+                  lede="One ranked list per scene: your own library, licensed stock and a planned generation together, each with its reasoning and its licence. Searching reads and ranks only - it downloads, generates and spends nothing, and first use of external media is your explicit approval."
+                >
+                  <SceneSourcingPanel videoId={videoId} disabled={busy} />
+                </Section>
+                <Section title="In this production" lede="Every image with the scene and prompt it came from, the composed audio with each layer's licence, and the shot plan.">
+                  <AssetsPanel videoId={videoId} />
+                </Section>
+              </>
+            )}
 
-            {step === "Produce" && <details className={styles.advanced}><summary>Production details & recovery</summary><Card>
-              <CardHeader
-                eyebrow="Pipeline"
-                title={currentStage ? `Current stage: ${currentStage}` : "Pipeline"}
-                description="Each stage's last web run, or what metadata.json records for it when the CLI ran it. Re-run any stage; force re-runs what already succeeded."
-              />
-              {runsQuery.isLoading && <SkeletonRows count={4} />}
-              {runsQuery.isError && (
-                <ErrorState
-                  compact
-                  title="Failed to load pipeline state"
-                  where={`GET /api/v1/projects/${videoId}/pipeline-runs/`}
-                  description={(runsQuery.error as Error).message}
-                />
-              )}
-              {runsQuery.data && (
-                <PipelineStageGraph videoId={videoId} runs={runsQuery.data} projectBusy={busy} diskStatus={project?.status ?? undefined} />
-              )}
-            </Card></details>}
+            {step === "production" && (
+              <>
+                <Section
+                  title={assets?.video ? "The cut" : "Production"}
+                  lede={assets?.video ? `Rendered ${formatDateTime(assets.video.modified_utc)}.` : "Bring the direction, the pictures and the sound together into a film. Finished work is reused."}
+                  bare
+                >
+                  {assetsQuery.isLoading && <SkeletonRows count={3} />}
+                  {assets && (assets.video || assets.images.length > 0 ? (
+                    <DeliverablePanel videoId={videoId} />
+                  ) : (
+                    <EmptyState
+                      icon={<FilmIcon width={24} height={24} />}
+                      title="Nothing rendered yet"
+                      description="Produce to research, direct, gather assets and cut the film in one pass."
+                    />
+                  ))}
+                </Section>
+                <Section title="Produce" lede="Your library picks take priority. AI imagery waits for a capable creator computer; it is never silently replaced with abstract placeholders.">
+                  {produceControls}
+                </Section>
+                <Section
+                  title="Does it look and sound right for what it is?"
+                  lede="Measured against this production's own intent - darkness, stillness and a steady bed are what a sleep video is for. Findings inform your review; only objective defects block it."
+                  actions={
+                    <StageActionButton
+                      videoId={videoId}
+                      stage="quality"
+                      label="Re-assess"
+                      disabled={busy || !assets?.video}
+                      disabledReason={busy ? BUSY_REASON : "Render the film first."}
+                      variant="secondary"
+                      size="md"
+                    />
+                  }
+                >
+                  <QualityPanel videoId={videoId} assessedAt={status?.quality?.generated_utc ?? null} />
+                </Section>
+                <details className={styles.disclosure}>
+                  <summary>Stage by stage</summary>
+                  {runsQuery.isError && (
+                    <ErrorState compact title="Couldn't load pipeline state" where={`GET /api/v1/projects/${videoId}/pipeline-runs/`} description={(runsQuery.error as Error).message} />
+                  )}
+                  {runsQuery.data && (
+                    <PipelineStageGraph videoId={videoId} runs={runsQuery.data} projectBusy={busy} diskStatus={project?.status ?? undefined} />
+                  )}
+                </details>
+              </>
+            )}
 
-            {["Goal", "Research", "Creative direction"].includes(step) && <Card>
-              <CardHeader
-                eyebrow="Research"
-                title="Research brief & findings"
-                description="What this project should feel like, who else does it well, and what research turned up. Research can be re-run at any time; findings set pacing, movement, dissolves and the sound layers as well as the writing."
-                actions={
-                  <StageActionButton
-                    videoId={videoId}
-                    stage="research"
-                    label="Run research now"
-                    params={{ force: true }}
-                    disabled={busy}
-                    disabledReason="Another operation is already in progress for this project."
+            {step === "review" && <ReviewPanel videoId={videoId} />}
+
+            {step === "publish" && (
+              <>
+                <Section title="Hand-off" lede="What leaves the studio: the film, its thumbnails and metadata package, and an editable Kdenlive project of this exact cut." bare>
+                  {assets?.video ? <DeliverablePanel videoId={videoId} /> : (
+                    <EmptyState compact icon={<FilmIcon width={22} height={22} />} title="Nothing to hand off yet" description="Produce and approve the film first." />
+                  )}
+                </Section>
+                {assets?.video && (
+                  <Section
+                    title="Editable project"
+                    lede="A Kdenlive project of this exact edit, with project-local media and a provenance manifest, as one downloadable archive. It does not re-render."
+                    actions={
+                      <StageActionButton
+                        videoId={videoId}
+                        stage="editable"
+                        label={assets.editing?.archive ? "Rebuild editable project" : "Build editable project"}
+                        disabled={busy}
+                        disabledReason={BUSY_REASON}
+                        size="md"
+                      />
+                    }
                   />
-                }
-              />
-              <ResearchPanel
-                videoId={videoId}
-                disabled={busy}
-                disabledReason="Another operation is already in progress for this project."
-              />
-            </Card>}
-            {step === "Creative direction" && <Card><CardHeader eyebrow="Make it yours" title="Develop the creative direction" description="Your brief and sourced findings guide the writing, atmosphere and pacing." actions={<StageActionButton videoId={videoId} stage="creative" label="Develop creative direction" params={{ force: true }} disabled={busy} disabledReason="Wait for the current operation to finish." />} /><StageActionButton videoId={videoId} stage="storyboard" label="Build storyboard" params={{ force: true }} disabled={busy} disabledReason="Wait for the current operation to finish." /></Card>}
+                )}
+                <Section title="Publishing" lede="Uploading is not connected yet. When it is, an approved film is the only thing that can be published - approval stays your decision.">
+                  {project?.publish?.approved_by_human ? (
+                    <p className={styles.ok}>Approved - ready to publish by hand.</p>
+                  ) : (
+                    <p className={styles.muted}>Not approved yet. Review the film first.</p>
+                  )}
+                </Section>
+              </>
+            )}
 
-            {["Research", "Creative direction"].includes(step) && <Card>
-              <CardHeader
-                eyebrow="Research influence"
-                title="What the research changed"
-                description="Every production parameter sourced findings asked for, the sentences and sources behind it, and whether this build actually applied it."
-              />
-              <ResearchInfluencePanel videoId={videoId} />
-            </Card>}
-
-            {step === "Media" && <Card>
-              <CardHeader
-                eyebrow="Picture & sound"
-                title="Choose the feeling"
-                actions={<Link to={`/system/image-lab?project=${encodeURIComponent(videoId)}`}>Create images ↗</Link>}
-                description="Browse your library, preview it, and assign it to the shots or to a sound layer. Anything you leave unassigned is generated as before."
-              />
-              <OwnMediaPanel
-                videoId={videoId}
-                disabled={busy}
-                disabledReason="Another operation is already in progress for this project."
-              />
-              <SceneSourcingPanel videoId={videoId} disabled={busy} />
-              <details className={styles.advanced}><summary>Discover media for this film</summary><DiscoverMedia initialQuery={project?.experiment?.goal_text || project?.selected_title || ""} /></details>
-            </Card>}
-
-            {["Media", "Creative direction"].includes(step) && <Card>
-              <CardHeader
-                eyebrow="In this production"
-                title="Pictures, sound & storyboard"
-                description="Images with their scene lineage and prompts, the composed audio and its licences, the storyboard plan, and run logs."
-                actions={<ImageIcon />}
-              />
-              <AssetsPanel videoId={videoId} />
-            </Card>}
-            {step === "Review" && <ReviewPanel videoId={videoId} />}
+            <div className={styles.stepNav}>
+              {prevStep ? (
+                <button type="button" className={styles.stepNavButton} onClick={() => goTo(prevStep.id)}>
+                  <span className={styles.stepNavHint}>Previous</span>
+                  {prevStep.label}
+                </button>
+              ) : <span />}
+              {nextStep && (
+                <button type="button" className={`${styles.stepNavButton} ${styles.stepNavNext}`} onClick={() => goTo(nextStep.id)}>
+                  <span className={styles.stepNavHint}>Next</span>
+                  {nextStep.label}
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* ---- Contextual inspector ---- */}
+          {/* ---- Inspector: what is happening, and what stands in the way ---- */}
           <aside className={styles.inspector}>
             {focus && (
               <Card className={`${styles.jobCard} ${isActive(focus) ? styles.jobCardLive : ""}`} data-testid="activity-card">
                 <CardHeader
-                  eyebrow={isActive(focus) ? "Running now" : "Last job"}
+                  eyebrow={isActive(focus) ? "Working now" : "Last run"}
                   title={STAGE_LABEL[focus.stage] ?? focus.stage}
                   description={`started ${formatRelative(focus.started_at ?? focus.created_at)}${
                     focus.finished_at ? ` · finished ${formatRelative(focus.finished_at)}` : ""
@@ -330,14 +456,10 @@ export function WorkspacePage() {
                   </p>
                 )}
                 {isActive(focus) && (
-                  <p className={styles.jobHint}>
-                    Your production is taking shape. You can keep browsing; the preview updates when it is ready.
-                  </p>
+                  <p className={styles.jobHint}>You can keep working; this page updates the moment it lands.</p>
                 )}
                 {focus.status === "FAILED" && (
-                  <p className={styles.jobHint}>
-                    Your existing work is saved. Review the issue below, then retry the operation.
-                  </p>
+                  <p className={styles.jobHint}>Everything finished so far is kept. Fix the cause, then run it again - completed work is reused.</p>
                 )}
                 {focus.log_tail && (
                   <div>
@@ -350,128 +472,74 @@ export function WorkspacePage() {
               </Card>
             )}
 
+            <ResearchDock videoId={videoId} project={project} busy={busy} onOpen={() => goTo("research")} />
+
             {(gpuQuery.data ?? []).length > 0 && (
-              <details className={styles.advanced}><summary>{gpuOpen ? "Creating images" : "Image generation history"}</summary><Card className={styles.gpuCard}>
+              <Card className={styles.gpuCard}>
                 <CardHeader
-                  eyebrow="GPU worker"
-                  title={gpuOpen ? `${gpuOpen} render${gpuOpen === 1 ? "" : "s"} on the queue` : gpuFailed.length ? "Remote render failed" : "Remote renders landed"}
+                  eyebrow="Creator computer"
+                  title={gpuOpen ? `${gpuOpen} image job${gpuOpen === 1 ? "" : "s"} queued` : gpuFailed.length ? "An image job failed" : "Images landed"}
                   actions={<span className={`${styles.gpuIcon} ${gpuOpen ? styles.gpuIconLive : ""}`}><GpuIcon /></span>}
                 />
                 {gpuLanded && (
                   <div className={styles.resume}>
-                    <p className={styles.resumeText}>The images are on disk. Continue production to pick them up - nothing is regenerated.</p>
-                    <StageActionButton videoId={videoId} stage="produce" label="Continue production" disabled={busy} disabledReason="Another operation is already in progress for this project." />
+                    <p className={styles.resumeText}>The images are here. Continue to pick them up - nothing is regenerated.</p>
+                    <StageActionButton videoId={videoId} stage="produce" label="Continue production" disabled={busy} disabledReason={BUSY_REASON} />
                   </div>
                 )}
-                <GpuJobsPanel videoId={videoId} compact />
-              </Card></details>
+                <details className={styles.disclosure}>
+                  <summary>Job history</summary>
+                  <GpuJobsPanel videoId={videoId} compact />
+                </details>
+              </Card>
             )}
 
             <Card id="blockers">
               <CardHeader
-                eyebrow="Review gate"
+                eyebrow="Before approval"
                 title={
                   status
-                    ? status.blocking.length > 0
-                      ? `${status.blocking.length} thing${status.blocking.length === 1 ? "" : "s"} to settle`
-                      : "Clear to review"
-                    : "Loading…"
+                    ? status.verdict === "NOT_RENDERED"
+                      ? "Not rendered yet"
+                      : status.blocking.length > 0
+                        ? `${status.blocking.length} thing${status.blocking.length === 1 ? "" : "s"} to settle`
+                        : "Clear to review"
+                    : "Checking…"
                 }
-                description="Resolve these before approving the finished video."
               />
               {statusQuery.isError && (
-                <ErrorState compact title="Failed to load status" description={(statusQuery.error as Error).message} />
+                <ErrorState compact title="Couldn't load the review gate" description={(statusQuery.error as Error).message} />
               )}
               {status && <BlockersPanel videoId={videoId} blocking={status.blocking} />}
             </Card>
 
-            <Card className={styles.produceCard}>
-              <CardHeader
-                eyebrow="Actions"
-                title="Produce"
-                description="Bring your direction and selected media together into a finished film. Completed work is reused."
-              />
-              <label className={styles.produceOption}><span className={styles.produceLabel}>Visual source</span><select className={styles.select} aria-label="Visual source" value={imageSource} onChange={e => setImageSource(e.target.value as typeof imageSource)}><option value="automatic">Automatic</option><option value="generated">AI-generated imagery</option><option value="procedural">Abstract / test imagery</option></select></label>
-              <p className={styles.jobHint}>Your selected library media takes priority. AI imagery waits for a capable creator computer; it is never replaced with abstract placeholders.</p>
-              <details className={styles.advanced}><summary>Advanced image planning</summary><label className={styles.produceOption}>
-                <span className={styles.produceLabel}>Image mode</span>
-                <select
-                  value={scenesOverride === null ? "auto" : scenesOverride ? "scenes" : "plates"}
-                  onChange={(e) => setScenesOverride(e.target.value === "auto" ? null : e.target.value === "scenes")}
-                  disabled={busy}
-                  aria-label="Image mode"
-                  className={styles.select}
-                >
-                  <option value="auto">Automatic</option>
-                  <option value="scenes">Storyboard scenes</option>
-                  <option value="plates">Single plate set</option>
-                </select>
-              </label></details>
-              <div className={styles.produceAction}>
-                <StageActionButton
-                  videoId={videoId}
-                  stage="produce"
-                  label={waitingForGpu ? "Resume produce" : "Produce"}
-                  params={{ image_source: imageSource, ...(scenesOverride === null ? {} : { scenes: scenesOverride }) }}
-                  disabled={busy}
-                  disabledReason="Another operation is already in progress for this project."
-                />
-              </div>
-            </Card>
-
-            {fullLengthSeconds && (
-              <Card>
-                <CardHeader
-                  eyebrow="Length"
-                  title={isExcerpt ? "This is an excerpt" : "Full length"}
-                  description={
-                    isExcerpt
-                      ? `What exists is ${Math.round((project?.duration_seconds ?? 0))}s of a production meant to run ${Math.round(fullLengthSeconds / 60)} minutes. Producing at full length re-plans the shots for that runtime and reuses every image already generated.`
-                      : `This production runs ${Math.round(fullLengthSeconds / 60)} minutes.`
-                  }
-                />
-                {isExcerpt && (
-                  <StageActionButton
-                    videoId={videoId}
-                    stage="produce"
-                    label={`Produce at full length (${Math.round(fullLengthSeconds / 60)} min)`}
-                    params={{ duration: fullLengthSeconds }}
-                    disabled={busy}
-                    disabledReason="Another operation is already in progress for this project."
-                  />
-                )}
-              </Card>
-            )}
-
-            {assets?.video && (
-              <Card>
-                <CardHeader
-                  eyebrow="Hand-off"
-                  title="Editable project"
-                  description="Builds a Kdenlive project of this exact edit, with project-local media and a provenance manifest, packaged as one downloadable archive. It does not re-render."
-                />
-                <StageActionButton
-                  videoId={videoId}
-                  stage="editable"
-                  label={assets.editing?.archive ? "Rebuild editable project" : "Build editable project"}
-                  disabled={busy}
-                  disabledReason="Another operation is already in progress for this project."
-                />
-              </Card>
-            )}
-
-            <details className={styles.advanced}><summary>Manage production</summary><Card id="danger-zone">
-              <CardHeader eyebrow="Danger zone" title="Delete production" />
-              <DeleteProduction
-                videoId={videoId}
-                disabled={busy || gpuOpen > 0}
-                disabledReason="Wait for the current operation to finish."
-              />
-            </Card></details>
-
           </aside>
         </div>
       )}
+    </div>
+  );
+}
+
+function Section({ title, lede, actions, children, bare = false }: { title: string; lede?: string; actions?: ReactNode; children?: ReactNode; bare?: boolean }) {
+  return (
+    <section className={`${styles.section} ${bare ? styles.sectionBare : ""}`}>
+      <header className={styles.sectionHead}>
+        <div>
+          <h2 className={styles.sectionTitle}>{title}</h2>
+          {lede && <p className={styles.sectionLede}>{lede}</p>}
+        </div>
+        {actions && <div className={styles.sectionActions}>{actions}</div>}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className={styles.fact}>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
     </div>
   );
 }

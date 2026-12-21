@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Turn a plain-language production goal into something the pipeline can run.
 
-The dashboard's entry point is a sentence - "a two-hour psychedelic Dreamdrip
-sleep experience with rain and ambient music" - and everything downstream
+The dashboard's entry point is a sentence - "a two-hour rain and ambient
+music sleep experience", "a six-minute explainer on how coffee is roasted" -
+and everything downstream
 needs a concept, a research brief and a spec. This module is the one place
 that translation happens, and it is deliberately small and deliberately
 honest about what kind of act it is:
@@ -56,6 +57,12 @@ AUDIO_REQUIREMENTS = (
     "music_generation_plus_mixing",
 )
 NARRATION_MODES = ("narrated", "silent")
+
+# The editable creative style every derived production carries. Pacing and
+# editing are enumerations because the storyboard turns them into numbers
+# (shot length, dissolve length); see creative_profile.style_directives.
+PACING_CHOICES = ("slow", "moderate", "brisk")
+EDITING_CHOICES = ("dissolves", "cuts", "mixed")
 
 # Which spec template a derived production starts from, by shape. The
 # template decides resolution, fps and the default duration; the goal's own
@@ -132,24 +139,29 @@ The operator's goal, in their own words:
 {length_line}
 This studio can actually do the following, and nothing else:
 - generate abstract procedural plates locally (gradients, fields, grain), always available
-- generate depicted imagery only when a GPU worker or paid image provider is configured
+- {depicted_line}
 - synthesise audio locally: noise, tones, pads, chord-based ambient music, rain, wind, water, fire, night ambience, and occasional one-shot events
 - speak narration with a local text-to-speech voice
 - it cannot licence or buy music, and cannot film or record anything
 
 Return a JSON object with exactly these keys:
-- "title_pattern": a working title in the house style "Main Title | Qualifier | Length"
+- "title_pattern": a working title written as one natural headline a person would click. No pipe or bullet separators, no "Main Title | Qualifier" segments, and no runtime in it - the studio knows how long the video is and states it from the timeline, so a length typed into the title can only go stale or lie.
 - "tagline": one short line describing the experience
-- "niche": a short lowercase_snake_case niche key, e.g. adult_sleep or focus_study
-- "content_format": one sentence describing what the video actually is
+- "niche": a short lowercase_snake_case niche key naming the audience's interest, e.g. coffee_brewing, focus_study, retro_gaming_history, adult_sleep
+- "content_format": one sentence describing what the video actually is (its format: e.g. narrated explainer, long-form ambient loop, top-ten countdown)
 - "target_audience": one sentence describing who watches it and when
 - "creative_intent": one sentence describing what it should feel like
 - "visual_concept": two or three sentences of concrete visual direction - palette, light, materials, movement. Describe pictures, not adjectives.
 - "audio_concept": two or three sentences of concrete sound direction, naming which of the synthesisable layers above lead and which support
+- "tone": a few words for the voice and mood this particular video should have
+- "pacing": one of {pacing} - how quickly the picture changes
+- "editing": one of {editing} - how shots join
 - "shape": one of {shapes} - the overall form of the video
 - "narration": "narrated" if a spoken script is essential, otherwise "silent"
-- "needs_depicted_imagery": true only if abstract plates genuinely cannot carry this idea
+- "needs_depicted_imagery": true when the video is about concrete things a viewer expects to see (objects, places, people, processes); false only when abstract colour, light and texture are themselves the product
 - "needs_factual_research": true only if the video would state checkable facts about the real world
+- "research_subject": when needs_factual_research is true, a plain search phrase naming the real-world subject those facts are about (not the title); otherwise an empty string
+- "youtube_search": a list of 2 or 3 short phrases a viewer would actually type into YouTube search to find videos like this one (plain words, no channel names)
 - "likes": a list of up to 5 short things the operator's words ask for
 - "dislikes": a list of up to 5 short things the operator's words ask to avoid
 - "research_topics": a list of 4 to 7 topics worth researching, chosen from: {topics}
@@ -193,7 +205,14 @@ def sanitize_plan(raw, goal, minutes=None):
         # how the script is distributed, so it has to agree.
         shape = "narrated_story"
 
-    title = _one_line(raw.get("title_pattern"), goal[:70])
+    # The prompt asks for a natural headline; this is what makes it true
+    # regardless of what came back. Imported inside the function because
+    # project.py imports this module, and the normalizer lives there with the
+    # rest of the domain's one implementation of each rule.
+    import project as project_mod
+    title = project_mod.natural_title(
+        _one_line(raw.get("title_pattern")),
+        fallback=project_mod.natural_title(goal[:70], fallback=goal[:70]))
     minutes = minutes or requested_minutes(goal)
 
     plan = {
@@ -206,10 +225,17 @@ def sanitize_plan(raw, goal, minutes=None):
         "creative_intent": _one_line(raw.get("creative_intent"), goal),
         "visual_concept": _one_line(raw.get("visual_concept")),
         "audio_concept": _one_line(raw.get("audio_concept")),
+        "tone": _one_line(raw.get("tone"))[:120],
+        "pacing": raw.get("pacing") if raw.get("pacing") in PACING_CHOICES else (
+            "slow" if shape in ("ambient_motion", "ambient_static", "lullaby") else "moderate"),
+        "editing": raw.get("editing") if raw.get("editing") in EDITING_CHOICES else (
+            "dissolves" if shape in ("ambient_motion", "ambient_static", "lullaby") else "mixed"),
         "shape": shape,
         "narration": narration,
         "needs_depicted_imagery": bool(raw.get("needs_depicted_imagery")),
         "needs_factual_research": bool(raw.get("needs_factual_research")),
+        "research_subject": _one_line(raw.get("research_subject"))[:120],
+        "youtube_search": _clamp_list(raw.get("youtube_search"), 80, 3),
         "likes": _clamp_list(raw.get("likes"), 80, 5),
         "dislikes": _clamp_list(raw.get("dislikes"), 80, 5),
         "research_topics": [t for t in _clamp_list(raw.get("research_topics"), 24, 7)
@@ -244,6 +270,18 @@ def concept_from_plan(plan, concept_id, goal):
         "audio_concept": plan["audio_concept"],
         "content_format": plan["content_format"],
         "narration": plan["narration"],
+        # Niche, format (content_format) and this style are the production's
+        # creative profile: inferred here, editable from the dashboard
+        # (creative_profile.set_profile), read by every creative stage.
+        "creative_style": {
+            "tone": plan.get("tone") or "",
+            "pacing": plan.get("pacing") or "moderate",
+            "editing": plan.get("editing") or "mixed",
+            "source": "inferred",
+        },
+        # What a viewer would type to find videos like this: the competitor
+        # search uses these before falling back to the niche's own words.
+        "search_queries": plan.get("youtube_search") or [],
         "monetization_hypothesis": "UNVERIFIED - derived from an operator goal, "
                                    "not from measured performance.",
         "production_complexity": 2,
@@ -260,6 +298,7 @@ def concept_from_plan(plan, concept_id, goal):
         # provider exists. Saying otherwise would move the gate, not the host.
         "procedural_visuals_acceptable": not plan["needs_depicted_imagery"],
         "requires_subject_research": plan["needs_factual_research"],
+        "research_subject": plan.get("research_subject") or "",
         "continue_evidence": "The finished video holds attention for its full "
                              "length and the research behind it proved out.",
         "kill_evidence": "Research contradicts the premise, or the finished "
@@ -311,8 +350,9 @@ def derive_plan(goal, llm=None, minutes=None):
         if stated else
         "The operator did not state a length; choose one that suits the format.\n")
     prompt = DERIVE_PROMPT.format(
-        goal=goal, length_line=length_line,
+        goal=goal, length_line=length_line, depicted_line=_depicted_capability(),
         shapes=", ".join(sorted(SPEC_TEMPLATES)),
+        pacing=", ".join(PACING_CHOICES), editing=", ".join(EDITING_CHOICES),
         topics=", ".join(research_mod.FINDING_TOPICS))
 
     if llm is None:
@@ -333,6 +373,27 @@ def derive_plan(goal, llm=None, minutes=None):
     return sanitize_plan(reply, goal, minutes=stated)
 
 
+def _depicted_capability():
+    """One honest line about depicted imagery on this host, for the prompt.
+
+    Configuration only (an enrolled GPU worker, a configured provider), never
+    a network probe: a worker that is merely off right now still means the
+    images will be made, because queued jobs wait for it.
+    """
+    try:
+        import worker
+        import generation
+        local = [p.name for p in generation.Router().candidates()
+                 if p.produces_depicted and p.configured()]
+        if local or worker.remote_capable():
+            return ("generate depicted imagery - scenes, objects, places, processes - "
+                    "with a ComfyUI image model on the studio's GPU")
+    except Exception:  # noqa: BLE001 - unknown capability is reported as absent
+        pass
+    return ("depicted imagery (scenes, objects, places) is NOT available right now; "
+            "only the owner's own or licensed media could supply it")
+
+
 def _mock_plan(goal):
     """TEST_MODE's deterministic stand-in. Marked, so nothing mistakes it."""
     return {
@@ -348,6 +409,7 @@ def _mock_plan(goal):
         "narration": "silent",
         "needs_depicted_imagery": False,
         "needs_factual_research": False,
+        "youtube_search": ["rain sounds for sleeping"],
         "likes": ["rain"],
         "dislikes": ["sudden noises"],
         "research_topics": ["concept", "audience", "visuals", "audio", "duration"],

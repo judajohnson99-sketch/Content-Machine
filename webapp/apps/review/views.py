@@ -16,9 +16,15 @@ import scripts.project as project
 from apps.engine.exceptions import ProjectNotFound, translate
 from apps.engine.services import review as review_service
 
+import uuid
+
+from apps.engine.services import pipeline as pipeline_service
+from apps.pipeline.serializers import PipelineRunSerializer
+
 from .serializers import (
     AudioGradeRequestSerializer, AudioGradeSerializer,
     ReviewDecisionRequestSerializer, ReviewDecisionSerializer,
+    RevisionRequestSerializer,
     VisualGradeRequestSerializer, VisualGradeSerializer,
 )
 
@@ -95,3 +101,67 @@ class AudioGradeView(APIView):
         except project.ProjectError as e:
             translate(e)
         return Response(AudioGradeSerializer(entry).data, status=status.HTTP_201_CREATED)
+
+
+class RevisionListCreateView(APIView):
+    """GET lists metadata.json.revisions; POST rejects the current cut with
+    the reviewer's notes and starts the next one.
+
+    Two domain calls, in order: scripts.project.start_revision() (records the
+    rejection, archives the cut, invalidates what the notes ask to redo) and
+    then the ordinary produce trigger, so the revision runs through exactly
+    the stages and the busy/idempotency rules every other run does. If the
+    trigger is refused (the project is busy), the revision is still recorded
+    and Produce resumes it - nothing is lost.
+    """
+
+    def get(self, request, video_id):
+        revisions = review_service.list_revisions(video_id)
+        if revisions is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        return Response(revisions)
+
+    def post(self, request, video_id):
+        serializer = RevisionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        reviewer = request.user.email or request.user.get_username()
+        try:
+            entry = review_service.start_revision(
+                video_id, reviewer, data["feedback"], data["areas"], data["expected_digest"])
+        except project.ProjectError as e:
+            translate(e)
+
+        run = None
+        run_error = None
+        try:
+            run, _ = pipeline_service.trigger_stage(
+                video_id, "produce",
+                # Deterministic per revision: re-sending the same revision
+                # never queues its production twice.
+                data.get("client_request_id")
+                or uuid.uuid5(uuid.NAMESPACE_URL, f"content-machine:revision:{video_id}:{entry['number']}"),
+                {})
+        except project.ProjectError as e:
+            run_error = str(e)
+        return Response(
+            {"revision": entry,
+             "run": PipelineRunSerializer(run).data if run is not None else None,
+             "run_error": run_error},
+            status=status.HTTP_201_CREATED)
+
+
+class GateView(APIView):
+    """POST /api/v1/projects/{video_id}/gate/ - re-derive the gate verdict
+    from the artefacts on disk now (scripts.project.reevaluate_gate). Renders
+    nothing and grants nothing; it is how a stale digest is refreshed without
+    a re-render."""
+
+    def post(self, request, video_id):
+        try:
+            report = review_service.reevaluate_gate(video_id)
+        except project.ProjectError as e:
+            translate(e)
+        if report is None:
+            raise ProjectNotFound(f"no such project: {video_id}")
+        return Response(report)

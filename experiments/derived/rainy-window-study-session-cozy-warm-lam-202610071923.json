@@ -1,0 +1,42 @@
+{
+  "id": "rainy-window-study-session-cozy-warm-lam-202610071923",
+  "niche": "focus_study",
+  "kind": "derived",
+  "working_title_pattern": "Rainy Window Study Session | Cozy Warm Lamplight Ambient | 30 Minutes",
+  "tagline": "A peaceful 30-minute study session by a rainy window lit by warm lamplight.",
+  "creative_intent": "It should feel like sitting safely indoors on a stormy evening, wrapped in warmth with complete focus.",
+  "target_audience": "Students and remote workers seeking a cozy, distraction-free environment for reading, writing, or deep work.",
+  "video_length_minutes": 30.0,
+  "visual_concept": "Procedural plates generate a dark mahogany wooden desktop and a textured glass windowpane layered with soft rain streaks. A warm golden amber lamp gradient casts a cozy pool of light across the lower frame, contrasting with the cool, desaturated blue of the twilight rain outside.",
+  "audio_concept": "Continuous heavy rain and distant wind provide the foundational layer, complemented by warm, soft synthesizer pads and occasional subtle fireplace crackles to create a secure indoor atmosphere without melody.",
+  "content_format": "A continuous thirty-minute atmospheric video featuring a warm interior beside a rainy window with ambient audio.",
+  "narration": "silent",
+  "monetization_hypothesis": "UNVERIFIED - derived from an operator goal, not from measured performance.",
+  "production_complexity": 2,
+  "generation_dependence": 1,
+  "risks": [
+    "Derived from a one-line goal; the audience and format assumptions behind it are untested."
+  ],
+  "scores": {
+    "uncertainty_reduction": 3,
+    "generalizability": 3,
+    "repeatability": 4,
+    "monetization_clarity": 2,
+    "policy_risk": 3
+  },
+  "audio_source_requirement": "synthesisable_now",
+  "spec_template": "templates/long_slow_motion_ambient.json",
+  "procedural_visuals_acceptable": true,
+  "requires_subject_research": false,
+  "continue_evidence": "The finished video holds attention for its full length and the research behind it proved out.",
+  "kill_evidence": "Research contradicts the premise, or the finished video cannot be watched for its stated length.",
+  "assumptions_requiring_research": [
+    "Viewers prefer a static or very slow-moving visual composition for study sessions.",
+    "A 30-minute duration fits standard pomodoro-style study intervals.",
+    "Warm amber and deep blue contrast maximizes cozy aesthetic appeal."
+  ],
+  "derived_from_goal": true,
+  "goal_text": "A 30-minute rainy-window study session with warm lamplight and no narration",
+  "derived_utc": "2026-10-07T19:23:11Z",
+  "derived_concept_version": 1
+}

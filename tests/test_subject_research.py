@@ -58,6 +58,12 @@ class TopicQueryTest(unittest.TestCase):
         self.assertEqual(subject_research.topic_query(c), c["content_format"])
 
     def test_none_when_nothing_to_derive_a_topic_from(self):
+        self.assertEqual(subject_research.topic_query(
+            concept(working_title_pattern="The Science of Roast | 6 Minutes",
+                    niche="coffee_brewing")),
+            "The Science of Roast coffee brewing")
+        self.assertEqual(subject_research.topic_query(
+            concept(research_subject="coffee roasting process")), "coffee roasting process")
         self.assertIsNone(subject_research.topic_query(
             concept(working_title_pattern="", content_format="")))
 
@@ -194,8 +200,115 @@ class GeminiSearchProviderTest(unittest.TestCase):
         self.assertFalse(status["available"])
         with unittest.mock.patch.dict("os.environ", {"GEMINI_API_KEY": "k", "SEARCH_PROVIDER": "gemini"}):
             selected = subject_research._select_provider()
-            self.assertIsInstance(selected, subject_research.GeminiSearchProvider)
-            self.assertTrue(selected.configured())
+            # Naming the paid provider puts it in the chain - last, after
+            # every free one, so it is only paid for when they come up empty.
+            self.assertIsInstance(selected, subject_research.FallbackSearchProvider)
+            self.assertIsInstance(selected.providers[-1], subject_research.GeminiSearchProvider)
+            self.assertTrue(selected.providers[-1].configured())
+            self.assertFalse(any(p.paid for p in selected.providers[:-1]))
+
+
+class SearchChainTest(unittest.TestCase):
+    """The cost-ordered fallback chain and the free providers' parsing.
+    Every network call is replaced; nothing here touches a real service."""
+
+    def setUp(self):
+        import tempfile
+        import provider_health
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = __import__("pathlib").Path(self.tmp.name)
+        for name, value in (("STATE_DIR", root), ("HEALTH_PATH", root / "health.json"),
+                            ("SPEND_PATH", root / "spend.jsonl")):
+            patcher = unittest.mock.patch.object(provider_health, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.health = provider_health
+
+    def provider(self, name, results=None, error=None, paid=False):
+        p = FakeSearchProvider(results=results)
+        p.name, p.paid = name, paid
+        if error:
+            p.search = unittest.mock.Mock(side_effect=subject_research.SearchError(error))
+        else:
+            p.search = unittest.mock.Mock(return_value=results or [])
+        return p
+
+    RESULT = [{"title": "T", "url": "https://x.test/1", "snippet": "a" * 60}]
+
+    def test_unset_means_off(self):
+        with unittest.mock.patch.dict("os.environ", {}, clear=False):
+            __import__("os").environ.pop("SEARCH_PROVIDER", None)
+            __import__("os").environ.pop("TEST_MODE", None)
+            self.assertIsNone(subject_research._select_provider())
+
+    def test_free_first_paid_last(self):
+        with unittest.mock.patch.dict("os.environ", {"SEARCH_PROVIDER": "anthropic,brave"}):
+            self.assertEqual(subject_research._chain_names(),
+                             ["brave", "searxng", "youtube", "wikipedia", "anthropic"])
+
+    def test_unknown_name_fails_closed(self):
+        with unittest.mock.patch.dict("os.environ", {"SEARCH_PROVIDER": "auto,nope"}):
+            self.assertIsNone(subject_research._select_provider())
+
+    def test_falls_through_a_failure_and_cools_it_down(self):
+        down = self.provider("brave", error="HTTP 402 payment required")
+        up = self.provider("wikipedia", results=list(self.RESULT))
+        chain = subject_research.FallbackSearchProvider([down, up])
+        results = chain.search("rain")
+        self.assertEqual(results[0]["provider"], "wikipedia")
+        ok, why = self.health.available("search:brave")
+        self.assertFalse(ok)
+        self.assertIn("402", why)
+        # Cooling down: the failed provider is not asked again.
+        chain.search("rain")
+        self.assertEqual(down.search.call_count, 1)
+
+    def test_every_provider_failing_is_loud(self):
+        chain = subject_research.FallbackSearchProvider(
+            [self.provider("brave", error="HTTP 500"), self.provider("youtube", error="HTTP 403")])
+        with self.assertRaises(subject_research.SearchError) as ctx:
+            chain.search("rain")
+        self.assertIn("brave", str(ctx.exception))
+        self.assertIn("youtube", str(ctx.exception))
+
+    def test_paid_provider_respects_the_daily_limit(self):
+        paid = self.provider("anthropic", results=list(self.RESULT), paid=True)
+        chain = subject_research.FallbackSearchProvider([paid])
+        with unittest.mock.patch.dict("os.environ", {"DAILY_SPEND_LIMIT_USD": "0.05"}):
+            chain.search("one")
+            with self.assertRaises(subject_research.SearchError) as ctx:
+                chain.search("two")
+                chain.search("three")
+        self.assertIn("daily spending limit", str(ctx.exception))
+        self.assertLessEqual(self.health.spent_today(), 0.05)
+
+    def test_wikipedia_keeps_only_pages_about_the_subject(self):
+        replies = [
+            {"query": {"pages": {"1": {"title": "Ambient music", "fullurl": "https://en.wikipedia.org/wiki/Ambient_music",
+                                        "extract": "Ambient music is a genre of music that emphasizes tone and atmosphere."}}}},
+            {"query": {"pages": {
+                "2": {"index": 1, "title": "Ambient 1: Music for Airports", "fullurl": "https://w/2",
+                      "extract": "Ambient 1: Music for Airports is a studio album by Brian Eno."},
+                "3": {"index": 2, "title": "Doc (TV series)", "fullurl": "https://w/3",
+                      "extract": "Doc is an American medical drama television series about ambient music."}}}},
+        ]
+        provider = subject_research.WikipediaSearchProvider()
+        with unittest.mock.patch.object(subject_research, "_http_json", side_effect=replies):
+            results = provider.search("ambient music", 5)
+        self.assertEqual([r["title"] for r in results], ["Ambient music"])
+        self.assertTrue(results[0]["exact"])
+
+    def test_brave_and_searxng_parse_into_the_common_shape(self):
+        with unittest.mock.patch.dict("os.environ", {"BRAVE_API_KEY": "k", "SEARXNG_URL": "http://searx.test"}), \
+             unittest.mock.patch.object(subject_research, "_http_json", side_effect=[
+                 {"web": {"results": [{"title": "<b>Rain</b>", "url": "https://b.test", "description": "Rain sounds for sleep, long enough to count as a snippet."}]}},
+                 {"results": [{"title": "Rain", "url": "https://s.test", "content": "SearXNG says rain helps people sleep, in a long sentence."}]},
+             ]):
+            brave = subject_research.BraveSearchProvider().search("rain", 3)
+            searx = subject_research.SearxngSearchProvider().search("rain", 3)
+        self.assertEqual(brave[0]["title"], "Rain")
+        self.assertEqual(searx[0]["url"], "https://s.test")
 
 
 class FixtureSearchProviderTest(unittest.TestCase):

@@ -43,9 +43,50 @@ def get_metadata(video_id):
     return json.loads(meta_path.read_text())
 
 
+def _running_stages(video_id):
+    from apps.pipeline.models import PipelineRun
+    return sorted(set(PipelineRun.objects.filter(
+        video_id=video_id,
+        status__in=[PipelineRun.STATUS_QUEUED, PipelineRun.STATUS_RUNNING],
+    ).values_list("stage", flat=True)))
+
+
+def _busy_refusal(video_id):
+    running = _running_stages(video_id)
+    if not running:
+        return None
+    return (f"{', '.join(running)} is still running for this production. "
+            "Wait for it to finish, then delete.")
+
+
+def deletion_plan(video_id):
+    """scripts.project.deletion_plan, plus the one refusal only the web layer
+    can see: a queued or running stage, which holds the project lock only
+    between its own stages. Raises project.ProjectError for an unknown id."""
+    plan = project.deletion_plan(video_id)
+    busy = _busy_refusal(video_id)
+    if busy:
+        plan["refusals"].append(busy)
+        plan["deletable"] = False
+    return plan
+
+
 def delete(video_id, actor, reason=""):
     """Permanently remove a production. Raises project.ProjectError."""
+    busy = _busy_refusal(video_id)
+    if busy:
+        raise project.ProjectError([busy])
     return project.delete_project(video_id, actor, reason=reason)
+
+
+def asset_sourcing(video_id):
+    """scripts.project.asset_sourcing - None for an unknown project."""
+    return project.asset_sourcing(video_id)
+
+
+def set_picture_source(video_id, mode, actor):
+    """scripts.project.set_picture_source. Raises project.ProjectError."""
+    return project.set_picture_source(video_id, mode, actor)
 
 
 def get_quality_report(video_id):

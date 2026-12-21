@@ -50,6 +50,7 @@ export function annotateAsset(
       license: string;
       commercial_use: boolean;
       evidence: string;
+      creator?: string | null;
       attribution_required?: boolean;
       attribution_text?: string | null;
     } | null;

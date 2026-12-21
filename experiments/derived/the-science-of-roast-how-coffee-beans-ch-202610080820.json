@@ -1,0 +1,59 @@
+{
+  "id": "the-science-of-roast-how-coffee-beans-ch-202610080820",
+  "niche": "coffee_brewing",
+  "kind": "derived",
+  "working_title_pattern": "The Science of Roast | How Coffee Beans Change | 6 Minutes",
+  "tagline": "A clear, unhurried look at what actually happens inside a coffee bean during the roast.",
+  "creative_intent": "It should feel precise, calm, and educational without feeling academic.",
+  "target_audience": "Home coffee enthusiasts watching while dialing in their morning brew or refining their gear knowledge.",
+  "video_length_minutes": 6.0,
+  "visual_concept": "Close, tactile shots of real coffee roasting: green beans pouring into a drum roaster, beans tumbling and darkening from green to tan to deep brown, curling smoke, a roaster checking a sample with a trier, cooling tray with stirring arms. Warm workshop light, copper and steel, shallow depth of field.",
+  "audio_concept": "Warm, low ambient pad chords set a steady intellectual pace, underscored by subtle rhythmic fire and crackle synthesis to evoke the roaster drum. Local text-to-speech narration leads clearly over the mix.",
+  "content_format": "A six-minute narrated explainer breaking down the stages of coffee roasting for home baristas.",
+  "narration": "narrated",
+  "creative_style": {
+    "tone": "warm, curious, unhurried",
+    "pacing": "moderate",
+    "editing": "dissolves",
+    "source": "inferred"
+  },
+  "search_queries": [
+    "how coffee is roasted",
+    "coffee roast stages explained",
+    "home roaster guide"
+  ],
+  "monetization_hypothesis": "UNVERIFIED - derived from an operator goal, not from measured performance.",
+  "production_complexity": 2,
+  "generation_dependence": 1,
+  "risks": [
+    "Derived from a one-line goal; the audience and format assumptions behind it are untested."
+  ],
+  "scores": {
+    "uncertainty_reduction": 3,
+    "generalizability": 3,
+    "repeatability": 4,
+    "monetization_clarity": 2,
+    "policy_risk": 3
+  },
+  "audio_source_requirement": "tts_required",
+  "spec_template": "templates/explainer_slideshow.json",
+  "procedural_visuals_acceptable": true,
+  "requires_subject_research": true,
+  "continue_evidence": "The finished video holds attention for its full length and the research behind it proved out.",
+  "kill_evidence": "Research contradicts the premise, or the finished video cannot be watched for its stated length.",
+  "assumptions_requiring_research": [
+    "Viewers prefer structured technical explanations over vague coffee aesthetics.",
+    "Abstract procedural plates can effectively communicate internal bean changes.",
+    "Six minutes is the ideal length for a single-topic coffee deep dive."
+  ],
+  "derived_from_goal": true,
+  "goal_text": "A six-minute narrated explainer on how coffee is roasted, for home baristas",
+  "derived_utc": "2026-10-08T08:20:43Z",
+  "derived_concept_version": 1,
+  "research_subject": "coffee roasting process",
+  "profile_edited_fields": [
+    "subject",
+    "visual"
+  ],
+  "profile_edited_utc": "2026-10-08T08:24:02Z"
+}

@@ -535,9 +535,9 @@ def set_provenance(*, catalog=DEFAULT_CATALOG, image_source=None,
             if kind == "image" and image_source:
                 asset["origin"] = "owner"
                 asset["source"] = image_source
-                asset["description"] = asset.get("description") or "Owner-generated Dreamdrip image; visual content requires review."
+                asset["description"] = asset.get("description") or "Owner-generated image; visual content requires review."
                 tags = set(asset.get("tags") or ())
-                tags.update(("dreamdrip", "owner-generated", "comfyui"))
+                tags.update(("owner-generated", "comfyui"))
                 asset["tags"] = sorted(tags)
                 asset["provenance"] = {**(asset.get("provenance") or {}),
                                        "generation": "ComfyUI", "metadata_status": "pending_local_bytes",
@@ -553,7 +553,7 @@ def set_provenance(*, catalog=DEFAULT_CATALOG, image_source=None,
                 asset["source"] = audio_source
                 asset["description"] = asset.get("description") or "Downloaded audio asset; exact track identity and use terms require verification."
                 tags = set(asset.get("tags") or ())
-                tags.update(("dreamdrip", "youtube-audio-library", "rights-unverified"))
+                tags.update(("youtube-audio-library", "rights-unverified"))
                 asset["tags"] = sorted(tags)
                 asset["provenance"] = {**(asset.get("provenance") or {}),
                                        "library": "YouTube Audio Library", "rights_status": "UNVERIFIED",

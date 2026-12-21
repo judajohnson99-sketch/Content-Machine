@@ -13,6 +13,9 @@ class ProjectSummarySerializer(serializers.Serializer):
     created_utc = serializers.CharField(allow_null=True)
     archived = serializers.BooleanField(default=False)
     preview_image = serializers.CharField(allow_null=True, required=False)
+    # The one runtime, from the timeline when there is one (project.runtime()).
+    runtime_seconds = serializers.FloatField(allow_null=True, required=False)
+    runtime_source = serializers.CharField(allow_null=True, required=False)
 
 
 class ProjectArchiveSerializer(serializers.Serializer):
@@ -45,6 +48,12 @@ class StatusReportSerializer(serializers.Serializer):
     # quality.summary(): whether a perceptual assessment exists, its verdict
     # and whether it still describes the render on disk.
     quality = serializers.DictField(allow_null=True)
+    # The one state machine (project.PRODUCTION_STATES) and its one-line
+    # reason. `verdict` remains the gate's narrower answer behind it.
+    state = serializers.CharField(required=False)
+    state_reason = serializers.CharField(required=False, allow_blank=True)
+    runtime_seconds = serializers.FloatField(allow_null=True, required=False)
+    runtime_source = serializers.CharField(allow_null=True, required=False)
 
 
 class SeedReferenceSerializer(serializers.Serializer):
@@ -66,6 +75,26 @@ class ResearchBriefSerializer(serializers.Serializer):
     seed_references = SeedReferenceSerializer(many=True, required=False, default=list)
     notes = serializers.CharField(
         max_length=2000, required=False, allow_null=True, allow_blank=True, default=None)
+
+
+class ProfileStyleSerializer(serializers.Serializer):
+    visual = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    audio = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    tone = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    pacing = serializers.ChoiceField(choices=("slow", "moderate", "brisk"), required=False)
+    editing = serializers.ChoiceField(choices=("dissolves", "cuts", "mixed"), required=False)
+
+
+class ProfileSerializer(serializers.Serializer):
+    """PUT /api/v1/projects/{id}/profile/ body. Every key optional: only what
+    is sent changes. scripts.creative_profile.set_profile re-validates."""
+    niche = serializers.CharField(max_length=60, required=False)
+    format = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    audience = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    subject = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    search = serializers.ListField(child=serializers.CharField(max_length=80), required=False,
+                                   max_length=3)
+    style = ProfileStyleSerializer(required=False)
 
 
 class ProductionGoalSerializer(serializers.Serializer):
@@ -98,6 +127,12 @@ class ProjectDeleteSerializer(serializers.Serializer):
     confirm_video_id = serializers.CharField(max_length=64)
     reason = serializers.CharField(required=False, allow_blank=True, default="",
                                    max_length=500)
+
+
+class PictureSourceSerializer(serializers.Serializer):
+    """PUT /api/v1/projects/{id}/sourcing/ body: how this production's
+    pictures are sourced (scripts.project.PICTURE_SOURCE_MODES)."""
+    mode = serializers.ChoiceField(choices=["automatic", "generated", "library", "procedural"])
 
 
 class VisualAssetSearchSerializer(serializers.Serializer):

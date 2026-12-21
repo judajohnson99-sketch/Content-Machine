@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 
@@ -48,6 +49,17 @@ class ProjectTestCase(unittest.TestCase):
         self.video_id = f"pytest-{uuid.uuid4().hex[:8]}"
         self.pdir = ROOT / "projects" / self.video_id
         self.addCleanup(lambda: shutil.rmtree(self.pdir, ignore_errors=True))
+        self.addCleanup(self._remove_side_artifacts)
+
+    def _remove_side_artifacts(self):
+        """What a stage writes outside projects/<id>: research artifacts and
+        a concept adopted or forked for this production."""
+        for path in (research.brief_path(self.video_id),
+                     research.findings_path(self.video_id),
+                     research.directives_path(self.video_id),
+                     ROOT / "experiments" / "derived" / f"{self.video_id}.json",
+                     ROOT / "research" / "intelligence" / f"{self.video_id}.json"):
+            path.unlink(missing_ok=True)
 
     def cm(self, *args):
         return subprocess.run(
@@ -553,10 +565,27 @@ class TestCreativeCommand(ProduceTestCase):
         self.assertIsNone(
             self.metadata()["provenance"]["images"].get("production_grade"))
 
-    def test_refuses_without_a_linked_concept(self):
+    def test_adopts_a_concept_when_none_is_linked(self):
+        """"No concept linked" is not a dead end: the production's own title
+        and description become an adopted concept, labelled as such."""
         self.init_project()
         proc = self.cm("creative", self.video_id)
+        self.assertEqual(proc.returncode, EXIT_OK, proc.stderr)
+        self.assertEqual(self.metadata()["experiment"]["concept_id"], self.video_id)
+        adopted = json.loads((ROOT / "experiments" / "derived"
+                              / f"{self.video_id}.json").read_text())
+        self.assertTrue(adopted["derived_from_project"])
+        self.assertEqual(adopted["kind"], "adopted")
+        self.assertNotIn("derived_from_goal", adopted)
+
+    def test_a_production_that_says_nothing_asks_for_its_niche(self):
+        self.init_project()
+        self.write_metadata({"selected_title": "", "concept": "", "description": "",
+                             "audience": "", "visual_style": "", "tags": [],
+                             "hypothesis": ""})
+        proc = self.cm("creative", self.video_id)
         self.assertEqual(proc.returncode, EXIT_ERROR)
+        self.assertIn("Niche", proc.stdout + proc.stderr)
 
     def test_tts_required_concept_without_narration_warns_and_leaves_composition_unset(self):
         self.init_project()
@@ -1217,9 +1246,9 @@ class TypedDomainFunctionsTest(ProjectTestCase):
 
 
 class ResearchBriefWiringTest(ProjectTestCase):
-    """run_research picks up a project's research brief (if any) and runs
-    brief-driven competitor research alongside subject research, without
-    ever making the stage fail over an unconfigured/absent brief."""
+    """run_research researches every production: it writes a brief from the
+    concept when none exists, fails the stage with the reason when research
+    cannot run, and answers follow-up questions into the same findings."""
 
     def setUp(self):
         super().setUp()
@@ -1237,17 +1266,64 @@ class ResearchBriefWiringTest(ProjectTestCase):
     def _clean_research_files(self):
         research.brief_path(self.video_id).unlink(missing_ok=True)
         research.findings_path(self.video_id).unlink(missing_ok=True)
+        research.directives_path(self.video_id).unlink(missing_ok=True)
 
-    def test_no_brief_and_no_subject_research_required_is_a_clean_noop(self):
+    def _link_concept(self):
         self.init_project()
         self.write_metadata({
             "experiment": {"concept_id": "sleep-brown-noise-dark",
                            "generation_cost_usd": 0.0, "generation_seconds": None,
                            "variables": {}},
         })
+
+    def test_no_brief_gets_one_from_the_concept_and_is_researched(self):
+        """Research is required for every production: a concept with no
+        factual claims is still researched for its audience and format."""
+        self._link_concept()
+        self.assertIsNone(research.load_brief(self.video_id))
         result = project.run_research(self.video_id)
-        self.assertTrue(result.ok)
-        self.assertIsNone(result.data.get("findings"))
+        self.assertTrue(result.ok, result.message)
+        brief = research.load_brief(self.video_id)
+        self.assertEqual(brief["niche"], "adult_sleep")
+        self.assertTrue(result.data["findings"]["findings"])
+        self.assertNotIn("does not require", result.message)
+        self.assertEqual(self.metadata()["status"]["competitor_research"], "OK")
+
+    def test_research_that_cannot_run_fails_the_stage_with_the_reason(self):
+        self._link_concept()
+        os.environ.pop("TEST_MODE", None)
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SEARCH_PROVIDER", None)
+            result = project.run_research(self.video_id)
+        self.assertFalse(result.ok)
+        self.assertIn("research failed", result.message)
+        self.assertIn("no search provider", result.message)
+        status = self.metadata()["status"]
+        self.assertEqual(status["competitor_research"], "FAILED")
+        self.assertIn("no search provider", status["research_error"])
+        self.assertIsNone(research.load_findings(self.video_id))
+
+    def test_a_question_adds_sourced_answers_and_clears_a_past_failure(self):
+        self._link_concept()
+        self.write_metadata({"status": {"competitor_research": "FAILED",
+                                        "research_error": "old"}})
+        first = project.run_research(self.video_id)
+        before = len(first.data["findings"]["findings"])
+        result = project.run_research(
+            self.video_id, question="how loud should thunder be in sleep videos")
+        self.assertTrue(result.ok, result.message)
+        findings = research.load_findings(self.video_id)
+        self.assertGreater(len(findings["findings"]), before)
+        self.assertEqual(findings["questions"][-1]["question"],
+                         "how loud should thunder be in sleep videos")
+        asked = [f for f in findings["findings"] if f.get("question")]
+        self.assertTrue(asked and all(f["source_url"] for f in asked))
+        self.assertNotIn("research_error", self.metadata()["status"])
+
+    def test_a_question_needs_research_to_extend(self):
+        self._link_concept()
+        with self.assertRaises(research.ResearchError):
+            research.research_question(self.video_id, "anything at all")
 
     def test_a_saved_brief_produces_findings_under_the_fixture_provider(self):
         self.init_project()
@@ -1289,6 +1365,242 @@ class ResearchBriefWiringTest(ProjectTestCase):
         self.assertEqual(layers[1]["provider"], "pad")
 
 
+class PictureSourceDecisionTest(unittest.TestCase):
+    """Automatic sourcing decides from what exists - the owner's picks, the
+    creator computer, whether abstract plates suit the film - and an
+    override that cannot be honoured stops with the reason."""
+
+    def decide(self, *, mode="automatic", owner=False, ready=False, enrolled=False,
+               procedural_ok=True, local=()):
+        import worker
+        metadata = {"visual_plan": {"source_mode": mode}}
+        if owner:
+            metadata["owner_media"] = {"visuals": [{"asset_id": "a"}]}
+        state = worker.GPU_READY if ready else (worker.GPU_OFFLINE if enrolled else worker.GPU_NO_WORKER)
+        with unittest.mock.patch.object(worker, "depicted_readiness",
+                                        return_value={"state": state, "detail": "pc is off",
+                                                      "worker_id": "pc"}), \
+                unittest.mock.patch.object(worker, "remote_capable", return_value=enrolled or ready), \
+                unittest.mock.patch.object(project, "_local_depicted_providers", return_value=list(local)):
+            return project.picture_source_decision(
+                metadata, {"procedural_visuals_acceptable": procedural_ok})
+
+    def test_the_owners_picks_always_come_first(self):
+        self.assertEqual(self.decide(owner=True, ready=True)["source"], "library")
+
+    def test_automatic_generates_when_the_creator_computer_is_there(self):
+        decision = self.decide(ready=True)
+        self.assertEqual(decision["source"], "comfyui")
+        self.assertTrue(decision["require_depicted"])
+        self.assertEqual(self.decide(local=["comfyui"])["source"], "comfyui")
+
+    def test_an_offline_pc_queues_rather_than_falling_back_to_placeholders(self):
+        decision = self.decide(enrolled=True, procedural_ok=False)
+        self.assertEqual(decision["source"], "comfyui_queued")
+        self.assertIn("pc is off", decision["reason"])
+
+    def test_no_pc_uses_abstract_plates_only_where_they_suit_the_film(self):
+        self.assertEqual(self.decide()["source"], "abstract")
+        self.assertEqual(self.decide(procedural_ok=False)["source"], "blocked")
+
+    def test_an_unhonourable_override_is_blocked_with_the_reason(self):
+        decision = self.decide(mode="library")
+        self.assertEqual(decision["source"], "blocked")
+        self.assertIn("no pictures are selected", decision["reason"])
+        self.assertEqual(self.decide(mode="procedural", ready=True)["source"], "abstract")
+
+
+class DeletionTest(ProjectTestCase):
+    """Deleting a production removes what only it owns and protects what it
+    shares: a concept another production uses, the owner's library, and a
+    library asset whose only copy happens to live inside the project."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        ledger = unittest.mock.patch.object(project, "DELETION_LEDGER", self.tmp / "ledger.log")
+        ledger.start()
+        self.addCleanup(ledger.stop)
+        self.catalog = self.tmp / "library" / "catalog.json"
+        self.catalog.parent.mkdir(parents=True)
+        self.catalog.write_text(json.dumps({"version": 1, "assets": {}, "issues": {}}))
+        self.init_project()
+
+    def _derived(self):
+        concept_id = f"derived-{self.video_id}"
+        goal_mod = project.goal_mod
+        goal_mod.save_derived_concept({"id": concept_id, "niche": "test"})
+        self.addCleanup(lambda: goal_mod.derived_path(concept_id).unlink(missing_ok=True))
+        self.write_metadata({"experiment": {"concept_id": concept_id}})
+        return concept_id
+
+    def test_a_concept_only_this_production_uses_goes_with_it(self):
+        concept_id = self._derived()
+        plan = project.deletion_plan(self.video_id, catalog=self.catalog)
+        self.assertTrue(plan["deletable"])
+        self.assertIn(f"experiments/derived/{concept_id}.json", plan["remove"])
+        project.delete_project(self.video_id, "alice", catalog=self.catalog)
+        self.assertFalse(self.pdir.exists())
+        self.assertIsNone(project.goal_mod.load_derived_concept(concept_id))
+
+    def test_a_concept_another_production_uses_is_kept(self):
+        concept_id = self._derived()
+        other = ROOT / "projects" / f"{self.video_id}-sibling"
+        other.mkdir()
+        self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
+        (other / "metadata.json").write_text(json.dumps({"experiment": {"concept_id": concept_id}}))
+        plan = project.deletion_plan(self.video_id, catalog=self.catalog)
+        self.assertNotIn(f"experiments/derived/{concept_id}.json", plan["remove"])
+        self.assertTrue(any(other.name in k["why"] for k in plan["keep"]))
+        result = project.delete_project(self.video_id, "alice", catalog=self.catalog)
+        self.assertIsNotNone(project.goal_mod.load_derived_concept(concept_id))
+        self.assertTrue(result["kept"])
+
+    def test_a_library_asset_whose_only_copy_is_inside_is_moved_to_the_library(self):
+        inside = next((self.pdir / "images").iterdir())
+        digest = project.media_mod.digest(inside)
+        host = project.media_mod.host_id()
+        self.catalog.write_text(json.dumps({"version": 1, "assets": {digest: {
+            "id": digest, "description": "a plate", "source": "test", "tags": [],
+            "origin": "owner", "technical": {"kind": "image"},
+            "locations": [{"host_id": host, "path": str(inside)}]}}, "issues": {}}))
+        plan = project.deletion_plan(self.video_id, catalog=self.catalog)
+        self.assertTrue(any("moved into the library" in k["why"] for k in plan["keep"]))
+        result = project.delete_project(self.video_id, "alice", catalog=self.catalog)
+        self.assertEqual(len(result["rescued_to_library"]), 1)
+        locations = json.loads(self.catalog.read_text())["assets"][digest]["locations"]
+        self.assertEqual(len(locations), 1)
+        kept = Path(locations[0]["path"])
+        self.assertTrue(kept.is_file())
+        self.assertEqual(kept.parent, self.catalog.parent / "objects")
+        self.assertEqual(project.media_mod.digest(kept), digest)
+
+    def test_queued_image_jobs_are_cancelled_and_published_work_is_refused(self):
+        import worker
+        jobs = [{"job_id": "j1", "state": "QUEUED"}, {"job_id": "j2", "state": "SUCCEEDED"}]
+        with unittest.mock.patch.object(worker, "jobs_for_project", return_value=jobs), \
+                unittest.mock.patch.object(worker, "cancel") as cancel:
+            self.assertEqual(project.deletion_plan(self.video_id, catalog=self.catalog)["cancel_jobs"], ["j1"])
+            self.write_metadata({"publish": {"published": True}})
+            with self.assertRaises(project.ProjectError):
+                project.delete_project(self.video_id, "alice", catalog=self.catalog)
+            self.assertTrue(self.pdir.exists())
+            self.write_metadata({"publish": {"published": False}})
+            result = project.delete_project(self.video_id, "alice", catalog=self.catalog)
+        cancel.assert_called_once()
+        self.assertEqual(cancel.call_args.args[0], "j1")
+        self.assertEqual(result["cancelled_jobs"], ["j1"])
+        entry = json.loads((self.tmp / "ledger.log").read_text().splitlines()[-1])
+        self.assertEqual(entry["actor"], "alice")
+
+
+class RevisionTest(ProjectTestCase):
+    """Rejecting with notes starts a revision instead of leaving the
+    production stuck: the cut is archived, only the named areas are redone,
+    the notes reach the creative stages, and grading never freezes review."""
+
+    def _run_to_ready(self):
+        self.init_project("--title", "Revise Me", "--production-grade-visuals")
+        self.write_metadata({"description": "A description, required before review."})
+        proc = self.cm("run", self.video_id)
+        self.assertEqual(proc.returncode, EXIT_OK, proc.stderr)
+        return self.metadata()["status"]["gate_digest"]
+
+    def test_a_revision_needs_feedback_and_known_areas(self):
+        digest = self._run_to_ready()
+        with self.assertRaises(project.ReviewDecisionError):
+            project.start_revision(self.video_id, "alice@example.com", "  ", ["audio"], digest)
+        with self.assertRaises(project.ReviewDecisionError):
+            project.start_revision(self.video_id, "alice@example.com", "too loud", ["colour"], digest)
+        self.assertNotIn("revisions", self.metadata())
+
+    def test_feedback_without_areas_is_read_to_decide_what_to_redo(self):
+        self.assertEqual(project.infer_revision_areas("The rain is far too loud"), ["audio"])
+        self.assertEqual(project.infer_revision_areas(
+            "colours are harsh and the pacing drags"), ["visuals", "edit"])
+        self.assertEqual(project.infer_revision_areas("not quite there yet"), ["direction"])
+
+        digest = self._run_to_ready()
+        entry = project.start_revision(
+            self.video_id, "alice@example.com", "the music is too loud", [], digest)
+        self.assertEqual(entry["areas"], ["audio"])
+        self.assertTrue(entry["areas_inferred"])
+        self.assertFalse((self.pdir / "audio").exists())
+        self.assertTrue((self.pdir / "images").exists(), "pictures were not mentioned")
+
+    def test_a_stale_digest_is_refused(self):
+        self._run_to_ready()
+        with self.assertRaises(project.ReviewDecisionError):
+            project.start_revision(self.video_id, "alice@example.com", "too loud", ["audio"], "stale")
+        self.assertNotIn("revisions", self.metadata())
+
+    def test_revision_archives_the_cut_and_invalidates_only_what_was_named(self):
+        digest = self._run_to_ready()
+        images_before = sorted(p.name for p in (self.pdir / "images").iterdir())
+        entry = project.start_revision(
+            self.video_id, "alice@example.com", "the rain is far too loud", ["audio"], digest)
+
+        self.assertEqual(entry["number"], 1)
+        self.assertEqual(entry["areas"], ["audio"])
+        archive = self.pdir / "revisions" / "01"
+        self.assertTrue((archive / "output" / f"{self.video_id}.mp4").is_file())
+        self.assertFalse((self.pdir / "output" / f"{self.video_id}.mp4").exists())
+        self.assertFalse((self.pdir / "audio").exists(), "named area is redone")
+        self.assertEqual(sorted(p.name for p in (self.pdir / "images").iterdir()), images_before,
+                         "pictures were not named, so they are reused")
+
+        meta = self.metadata()
+        self.assertEqual(meta["status"]["overall"], "REVISING")
+        self.assertEqual(meta["review_history"][-1]["decision"], "rejected")
+        self.assertEqual(meta["review_history"][-1]["notes"], "the rain is far too loud")
+        self.assertFalse(meta["publish"]["approved_by_human"])
+        self.assertEqual(meta["revision_pending"]["number"], 1)
+        self.assertEqual(project.status_report(self.video_id)["verdict"], "NOT_RENDERED")
+
+    def test_revision_of_the_pictures_drops_the_human_claim_never_grants_one(self):
+        digest = self._run_to_ready()
+        self.assertTrue(self.metadata()["provenance"]["images"]["production_grade"])
+        project.start_revision(self.video_id, "alice@example.com", "colder palette", ["visuals"], digest)
+        prov = self.metadata()["provenance"]["images"]
+        self.assertNotIn("production_grade", prov, "an absent claim blocks review again")
+        self.assertFalse((self.pdir / "images").exists())
+
+    def test_feedback_reaches_the_creative_prompt(self):
+        digest = self._run_to_ready()
+        project.start_revision(self.video_id, "alice@example.com", "warmer and slower", ["direction"], digest)
+        brief = project._creative_research_brief(self.video_id, self.metadata())
+        self.assertEqual(brief["revision_feedback"], ["warmer and slower"])
+        import creative
+        section = creative.research_section(brief, None)
+        self.assertIn("warmer and slower", section)
+        self.assertIn("rejected", section)
+
+    def test_grading_reevaluates_the_gate_so_decisions_stay_possible(self):
+        self._run_to_ready()
+        project.record_visual_grade(self.video_id, "alice@example.com", False)
+        report = project.status_report(self.video_id)
+        self.assertEqual(report["digest_state"], "MATCHES",
+                         "a grade must not leave the review decision refused as stale")
+        self.assertEqual(report["verdict"], "NEEDS_ATTENTION")
+        package = json.loads((self.pdir / "output" / "publication_package.json").read_text())
+        self.assertEqual(package["status"], "NEEDS_ATTENTION")
+        self.assertEqual(package["gate_digest"], self.metadata()["status"]["gate_digest"])
+        # And a rejection with notes is accepted against that fresh digest.
+        entry = project.start_revision(
+            self.video_id, "alice@example.com", "new pictures", ["visuals"],
+            self.metadata()["status"]["gate_digest"])
+        self.assertEqual(entry["number"], 1)
+
+    def test_reevaluate_gate_refreshes_a_stale_digest_without_granting(self):
+        self._run_to_ready()
+        self.write_metadata({"selected_title": "A New Title"})
+        self.assertEqual(project.status_report(self.video_id)["digest_state"], "CHANGED")
+        report = project.reevaluate_gate(self.video_id)
+        self.assertEqual(report["digest_state"], "MATCHES")
+        self.assertNotIn("approved_by_human", {k for k, v in self.metadata().get("publish", {}).items() if v})
+
+
 class ReviewDecisionTest(ProjectTestCase):
     """record_review_decision (architecture plan §5) - the four required
     proofs plus the surrounding behavior they depend on."""
@@ -1321,7 +1633,22 @@ class ReviewDecisionTest(ProjectTestCase):
                             and isinstance(child.func, ast.Name)
                             and child.func.id == "record_review_decision"):
                         callers.add(node.name)
-        self.assertEqual(callers, {"cmd_approve", "cmd_reject"})
+        # start_revision is the reviewer's "reject with notes" - it requires
+        # the same human reviewer identity and is itself only reachable from
+        # a person's request (checked below), never from a pipeline stage.
+        self.assertEqual(callers, {"cmd_approve", "cmd_reject", "start_revision"})
+
+    def test_start_revision_is_never_called_by_the_pipeline(self):
+        import ast
+        tree = ast.parse((ROOT / "scripts" / "project.py").read_text())
+        callers = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                for child in ast.walk(node):
+                    if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                            and child.func.id == "start_revision"):
+                        callers.add(node.name)
+        self.assertEqual(callers, set())
 
     # --- (2) approval refused whenever gate_blockers() is non-empty ------
 
@@ -1739,7 +2066,8 @@ class TestGpuWorkerDeferral(unittest.TestCase):
         job_ids = first.data["remote_jobs"]
 
         # The worker takes one and fails it for good (a VRAM ceiling).
-        self.worker.heartbeat("home-gpu-01", {"comfyui": "reachable"})
+        self.worker.heartbeat("home-gpu-01", {"comfyui": "reachable",
+                                              "comfyui_reachable": True})
         job, _ = self.worker.claim("home-gpu-01")
         self.worker.report_failure(job["job_id"], "home-gpu-01",
                                    job["lease"]["lease_id"],

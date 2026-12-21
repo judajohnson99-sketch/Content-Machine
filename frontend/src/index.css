@@ -1,150 +1,151 @@
-/* Design tokens - the single source of truth for the control center's
-   visual language. Dark, cinematic, calm: deep midnight foundations with
-   indigo / sapphire / aqua / violet accents, silver text and one restrained
-   warm accent. Every component reads these; nothing hard-codes a colour,
-   and src/lib/tokens.test.ts fails the build if one starts to. Materials and
-   gradients are tokens too: a screen composes a named material rather than
-   inventing an alpha, which is what keeps the translucency consistent. */
+/* Design tokens - the single source of truth for the studio's visual
+   language. The idea is a darkroom: warm graphite foundations that recede so
+   the work (the frames, the sound, the film) carries the colour; ivory type;
+   one ember accent reserved for "this is live / this is the next move".
+   Every component reads these; nothing hard-codes a colour, and
+   src/lib/tokens.test.ts fails the build if one starts to. Legacy names
+   (--indigo, --aqua...) are kept as aliases so no module silently falls back
+   to nothing while it is being redesigned. */
+@import "@fontsource-variable/inter";
+@import "@fontsource/instrument-serif/400.css";
+@import "@fontsource/instrument-serif/400-italic.css";
+@import "@fontsource-variable/jetbrains-mono";
+
 :root {
-  /* Foundations, darkest to lightest */
-  --bg-canvas: #070a14;
-  --bg-surface: #0e1424;
-  --bg-surface-raised: #141c31;
-  --bg-surface-hover: #182140;
-  --bg-inset: #090d19;
-  --bg-overlay: rgba(4, 6, 14, 0.72);
-  --bg-glass: rgba(14, 20, 36, 0.72);
+  /* Foundations, darkest to lightest - graphite with a little warmth */
+  --bg-canvas: #0b0b0c;
+  --bg-surface: #121214;
+  --bg-surface-raised: #18181b;
+  --bg-surface-hover: #1f1f23;
+  --bg-inset: #0e0e10;
+  --bg-overlay: rgba(6, 6, 7, 0.72);
+  --bg-glass: rgba(18, 18, 20, 0.78);
 
   /* Borders and hairlines */
-  --border-subtle: rgba(148, 163, 209, 0.1);
-  --border-default: rgba(148, 163, 209, 0.18);
-  --border-strong: rgba(148, 163, 209, 0.32);
-  --border-glow: rgba(124, 140, 255, 0.45);
+  --border-subtle: rgba(255, 248, 235, 0.06);
+  --border-default: rgba(255, 248, 235, 0.1);
+  --border-strong: rgba(255, 248, 235, 0.18);
+  --border-glow: rgba(255, 150, 98, 0.45);
 
   /* Text */
-  --text-primary: #e9edf7;
-  --text-secondary: #a9b3cc;
-  --text-tertiary: #717c9c;
-  --text-on-accent: #0a0d1c;
+  --text-primary: #f3efe8;
+  --text-secondary: #aaa59c;
+  --text-tertiary: #75716a;
+  --text-on-accent: #141210;
 
-  /* Accent family */
-  --indigo: #7c8cff;
-  --sapphire: #5b8def;
-  --aqua: #5fd6e8;
-  --teal: #3ecfb2;
-  --violet: #a78bfa;
-  --silver: #c9d1e6;
-  --warm: #f0b35a;
+  /* Ember: the one accent. Ivory: the primary action. */
+  --ember: #ff9662;
+  --ember-strong: #ff7a3d;
+  --ivory: #f3efe8;
+  --ivory-hover: #ffffff;
 
-  --accent: var(--indigo);
-  --accent-hover: #93a0ff;
-  --accent-bg: rgba(124, 140, 255, 0.14);
-  --accent-border: rgba(124, 140, 255, 0.42);
-  --accent-2: var(--aqua);
-  --accent-2-bg: rgba(95, 214, 232, 0.12);
+  /* Legacy accent names, mapped onto the new family */
+  --indigo: var(--ember);
+  --sapphire: #8fb5ff;
+  --aqua: #9fd8cf;
+  --teal: #7fd8a6;
+  --violet: #c7a8ff;
+  --silver: #d6d1c8;
+  --warm: #f2c45a;
 
-  /* Semantic status tones: fg / bg tint / border, usable on dark surfaces */
-  --success-fg: #4be0a8;
-  --success-bg: rgba(75, 224, 168, 0.12);
-  --success-border: rgba(75, 224, 168, 0.36);
+  --accent: var(--ember);
+  --accent-hover: #ffb38c;
+  --accent-bg: rgba(255, 150, 98, 0.12);
+  --accent-border: rgba(255, 150, 98, 0.38);
+  --accent-2: var(--ivory);
+  --accent-2-bg: rgba(243, 239, 232, 0.08);
 
-  --warning-fg: #f5c063;
-  --warning-bg: rgba(245, 192, 99, 0.12);
-  --warning-border: rgba(245, 192, 99, 0.36);
+  /* Semantic status tones: fg / bg tint / border */
+  --success-fg: #86dba8;
+  --success-bg: rgba(134, 219, 168, 0.1);
+  --success-border: rgba(134, 219, 168, 0.3);
 
-  --danger-fg: #ff7a8a;
-  --danger-bg: rgba(255, 122, 138, 0.12);
-  --danger-border: rgba(255, 122, 138, 0.36);
+  --warning-fg: #f2c45a;
+  --warning-bg: rgba(242, 196, 90, 0.1);
+  --warning-border: rgba(242, 196, 90, 0.3);
 
-  --info-fg: #7fb2ff;
-  --info-bg: rgba(127, 178, 255, 0.12);
-  --info-border: rgba(127, 178, 255, 0.36);
+  --danger-fg: #ff7b72;
+  --danger-bg: rgba(255, 123, 114, 0.1);
+  --danger-border: rgba(255, 123, 114, 0.32);
 
-  --neutral-fg: #9aa4bf;
-  --neutral-bg: rgba(154, 164, 191, 0.1);
-  --neutral-border: rgba(154, 164, 191, 0.26);
+  --info-fg: #9dbcff;
+  --info-bg: rgba(157, 188, 255, 0.1);
+  --info-border: rgba(157, 188, 255, 0.3);
 
-  /* Hover/pressed tints for the same tones. Every one of these existed as a
-     literal in a component before it had a name here, which is how a palette
-     change silently stopped being possible. */
-  --success-bg-hover: rgba(75, 224, 168, 0.2);
-  --warning-bg-hover: rgba(245, 192, 99, 0.2);
-  --danger-bg-hover: rgba(255, 122, 138, 0.2);
-  --info-bg-hover: rgba(127, 178, 255, 0.2);
-  --neutral-bg-hover: rgba(154, 164, 191, 0.18);
-  --accent-bg-hover: rgba(124, 140, 255, 0.22);
-  --accent-bg-soft: rgba(124, 140, 255, 0.08);
-  --accent-bg-strong: rgba(124, 140, 255, 0.28);
-  --accent-border-strong: rgba(124, 140, 255, 0.35);
-  --accent-2-border: rgba(95, 214, 232, 0.45);
+  --neutral-fg: #aaa59c;
+  --neutral-bg: rgba(170, 165, 156, 0.08);
+  --neutral-border: rgba(170, 165, 156, 0.22);
 
-  --focus-ring: var(--aqua);
+  --success-bg-hover: rgba(134, 219, 168, 0.18);
+  --warning-bg-hover: rgba(242, 196, 90, 0.18);
+  --danger-bg-hover: rgba(255, 123, 114, 0.18);
+  --info-bg-hover: rgba(157, 188, 255, 0.18);
+  --neutral-bg-hover: rgba(170, 165, 156, 0.16);
+  --accent-bg-hover: rgba(255, 150, 98, 0.2);
+  --accent-bg-soft: rgba(255, 150, 98, 0.06);
+  --accent-bg-strong: rgba(255, 150, 98, 0.26);
+  --accent-border-strong: rgba(255, 150, 98, 0.55);
+  --accent-2-border: rgba(243, 239, 232, 0.3);
 
-  /* Elevation and glow */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
-  --shadow-md: 0 10px 30px -10px rgba(2, 6, 23, 0.8);
-  --shadow-lg: 0 24px 60px -20px rgba(2, 6, 23, 0.9);
-  --glow-accent: 0 0 0 1px rgba(124, 140, 255, 0.35), 0 10px 40px -12px rgba(124, 140, 255, 0.45);
-  --glow-aqua: 0 0 0 1px rgba(95, 214, 232, 0.3), 0 10px 40px -12px rgba(95, 214, 232, 0.4);
-  --glow-accent-sm: 0 6px 20px -8px rgba(124, 140, 255, 0.7);
-  --glow-accent-md: 0 10px 28px -8px rgba(124, 140, 255, 0.85);
-  --glow-dot: 0 6px 18px -6px rgba(124, 140, 255, 0.8);
-  --glow-info: 0 0 0 1px rgba(127, 178, 255, 0.15), 0 0 40px -18px rgba(127, 178, 255, 0.6);
+  --focus-ring: var(--ember);
 
-  /* Material and atmosphere. These are what make the translucent look
-     reproducible: a screen composes named materials rather than inventing an
-     alpha. --bg-well is the letterboxed black media sits on - deliberately
-     darker than the canvas so a render reads as the object, not the page. */
-  --bg-well: #03050c;
-  --glass-1: rgba(9, 13, 25, 0.4);
-  --glass-2: rgba(9, 13, 25, 0.5);
-  --glass-3: rgba(9, 13, 25, 0.6);
-  --glass-4: rgba(7, 10, 20, 0.9);
-  --glass-well: rgba(3, 5, 12, 0.75);
+  /* Elevation. Shadows do the separating; glows are for "live" only. */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
+  --shadow-lg: 0 32px 80px -24px rgba(0, 0, 0, 0.9);
+  --glow-accent: 0 0 0 1px rgba(255, 150, 98, 0.4), 0 12px 40px -14px rgba(255, 150, 98, 0.5);
+  --glow-aqua: 0 0 0 1px rgba(243, 239, 232, 0.2), 0 12px 40px -16px rgba(243, 239, 232, 0.25);
+  --glow-accent-sm: 0 8px 24px -12px rgba(243, 239, 232, 0.45);
+  --glow-accent-md: 0 12px 32px -12px rgba(243, 239, 232, 0.6);
+  --glow-dot: 0 0 0 3px rgba(255, 150, 98, 0.18), 0 0 14px rgba(255, 150, 98, 0.7);
+  --glow-info: 0 0 0 1px rgba(157, 188, 255, 0.15), 0 0 40px -18px rgba(157, 188, 255, 0.5);
 
-  --tint-1: rgba(148, 163, 209, 0.05);
-  --tint-2: rgba(148, 163, 209, 0.08);
-  --tint-3: rgba(148, 163, 209, 0.14);
+  /* Materials */
+  --bg-well: #050505;
+  --glass-1: rgba(14, 14, 16, 0.45);
+  --glass-2: rgba(14, 14, 16, 0.6);
+  --glass-3: rgba(14, 14, 16, 0.72);
+  --glass-4: rgba(10, 10, 11, 0.92);
+  --glass-well: rgba(5, 5, 5, 0.78);
 
-  /* Light scrims: hairlines and sheens that sit above a surface, not below. */
-  --hairline-light: rgba(255, 255, 255, 0.12);
-  --hairline-light-strong: rgba(255, 255, 255, 0.2);
-  --sheen-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  --sheen-strong: inset 0 1px 0 rgba(255, 255, 255, 0.3);
-  --scrim-soft: rgba(255, 255, 255, 0.18);
-  --scrim: rgba(255, 255, 255, 0.22);
+  --tint-1: rgba(255, 248, 235, 0.03);
+  --tint-2: rgba(255, 248, 235, 0.055);
+  --tint-3: rgba(255, 248, 235, 0.09);
+
+  --hairline-light: rgba(255, 255, 255, 0.1);
+  --hairline-light-strong: rgba(255, 255, 255, 0.18);
+  --sheen-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  --sheen-strong: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  --scrim-soft: rgba(255, 255, 255, 0.14);
+  --scrim: rgba(255, 255, 255, 0.2);
 
   --blur-sm: 6px;
-  --blur-md: 14px;
-  --blur-lg: 28px;
+  --blur-md: 16px;
+  --blur-lg: 40px;
 
-  /* Halo stops, for the radial washes that give a panel depth. Used as the
-     inner colour of a radial-gradient; the outer stop is always transparent. */
-  --halo-accent: rgba(124, 140, 255, 0.12);
-  --halo-aqua: rgba(95, 214, 232, 0.14);
-  --halo-violet: rgba(167, 139, 250, 0.08);
-  --halo-light: rgba(255, 255, 255, 0.22);
+  --halo-accent: rgba(255, 150, 98, 0.07);
+  --halo-aqua: rgba(243, 239, 232, 0.03);
+  --halo-violet: rgba(199, 168, 255, 0.04);
+  --halo-light: rgba(255, 255, 255, 0.16);
 
-  /* Composite gradients. A component references the whole gradient so a
-     palette change is one edit here, not sixteen. */
-  --grad-surface: linear-gradient(180deg, rgba(20, 28, 49, 0.9) 0%, rgba(14, 20, 36, 0.92) 100%);
-  --grad-sidebar: linear-gradient(180deg, rgba(14, 20, 36, 0.9) 0%, rgba(9, 13, 25, 0.94) 100%);
-  --grad-accent: linear-gradient(180deg, #8a99ff 0%, #7c8cff 100%);
-  --grad-accent-hover: linear-gradient(180deg, #98a6ff 0%, #8794ff 100%);
-  --grad-accent-soft: linear-gradient(90deg, rgba(124, 140, 255, 0.18), rgba(95, 214, 232, 0.08));
-  --grad-accent-fill: linear-gradient(180deg, rgba(124, 140, 255, 0.28), rgba(124, 140, 255, 0.16));
-  --grad-scrim-bottom: linear-gradient(180deg, rgba(3, 5, 12, 0) 0%, rgba(3, 5, 12, 0.85) 100%);
-  --grad-vignette: linear-gradient(180deg, rgba(7, 10, 20, 0) 40%, rgba(7, 10, 20, 0.55) 100%);
+  --grad-surface: linear-gradient(180deg, #151517 0%, #121214 100%);
+  --grad-sidebar: linear-gradient(180deg, #0f0f11 0%, #0c0c0d 100%);
+  --grad-accent: linear-gradient(180deg, #f8f5ef 0%, #e9e4db 100%);
+  --grad-accent-hover: linear-gradient(180deg, #ffffff 0%, #f3efe8 100%);
+  --grad-accent-soft: linear-gradient(90deg, rgba(255, 150, 98, 0.14), rgba(255, 150, 98, 0.02));
+  --grad-accent-fill: linear-gradient(180deg, rgba(255, 150, 98, 0.24), rgba(255, 150, 98, 0.12));
+  --grad-scrim-bottom: linear-gradient(180deg, rgba(5, 5, 5, 0) 0%, rgba(5, 5, 5, 0.88) 100%);
+  --grad-scrim-strong: linear-gradient(180deg, rgba(11, 11, 12, 0.2) 0%, rgba(11, 11, 12, 0.75) 55%, #0b0b0c 100%);
+  --grad-vignette: linear-gradient(180deg, rgba(11, 11, 12, 0) 40%, rgba(11, 11, 12, 0.6) 100%);
   --grad-shimmer: linear-gradient(
     90deg,
-    rgba(148, 163, 209, 0.08) 0%,
-    rgba(148, 163, 209, 0.18) 50%,
-    rgba(148, 163, 209, 0.08) 100%
+    rgba(255, 248, 235, 0.04) 0%,
+    rgba(255, 248, 235, 0.1) 50%,
+    rgba(255, 248, 235, 0.04) 100%
   );
 
-  /* Stacking order. One scale, so a drawer can never lose to a sticky header
-     because two files each guessed a number. */
+  /* Stacking order */
   --z-base: 0;
   --z-sticky: 10;
   --z-dropdown: 100;
@@ -162,13 +163,14 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
+  --space-16: 64px;
 
-  /* Radii */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 22px;
+  /* Radii - crisp, not bubbly */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
   --radius-full: 999px;
 
   /* Type scale */
@@ -178,41 +180,42 @@
   --text-base: 14px;
   --text-md: 15px;
   --text-lg: 17px;
-  --text-xl: 20px;
-  --text-2xl: 26px;
-  --text-3xl: 32px;
+  --text-xl: 21px;
+  --text-2xl: 28px;
+  --text-3xl: 40px;
+  --text-display: clamp(40px, 5vw, 64px);
 
-  /* Vertical rhythm and weight. Sizes alone were not enough: every module was
-     picking its own line-height and weight, which is why headings drifted. */
-  --leading-tight: 1.25;
+  --leading-tight: 1.2;
   --leading-normal: 1.5;
-  --leading-relaxed: 1.7;
+  --leading-relaxed: 1.65;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
-  --tracking-tight: -0.015em;
+  --tracking-tight: -0.018em;
   --tracking-normal: 0;
-  --tracking-wide: 0.06em;
+  --tracking-wide: 0.08em;
 
   /* Layout */
-  --sidebar-width: 248px;
-  --sidebar-width-collapsed: 72px;
+  --sidebar-width: 240px;
+  --sidebar-width-collapsed: 68px;
   --topbar-height: 56px;
-  --content-max-width: 1440px;
+  --content-max-width: 1360px;
 
   /* Motion */
-  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-1: 120ms;
   --dur-2: 220ms;
-  --dur-3: 480ms;
+  --dur-3: 520ms;
 
-  --sans: "Inter Variable", "Inter", -apple-system, "Segoe UI", system-ui, Roboto, sans-serif;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Consolas, monospace;
+  --sans: "Inter Variable", "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+  --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Consolas, monospace;
 
   font: var(--text-base) / var(--leading-normal) var(--sans);
-  /* Dark is the only theme, unconditionally - a control center an operator
-     lives in during production runs must not change under them because
-     their OS flipped its scheme. */
+  font-feature-settings: "cv11", "ss01", "ss03";
+  /* Dark is the only theme, unconditionally - a studio someone lives in
+     during production runs must not change under them. */
   color-scheme: dark;
   color: var(--text-primary);
   background: var(--bg-canvas);
@@ -234,13 +237,10 @@ body {
   font-size: var(--text-base);
   line-height: var(--leading-normal);
   color: var(--text-primary);
-  /* Atmospheric foundation: a deep midnight field with two soft glows -
-     indigo high-left, aqua low-right - fixed so the page scrolls over it. */
+  /* A single, low ember warmth at the top - the room light - and nothing
+     else. The work on screen is the colour. */
   background-color: var(--bg-canvas);
-  background-image:
-    radial-gradient(1100px 700px at -10% -20%, var(--halo-accent), transparent 60%),
-    radial-gradient(900px 600px at 110% 110%, var(--halo-aqua), transparent 60%),
-    radial-gradient(700px 500px at 60% -30%, var(--halo-violet), transparent 60%);
+  background-image: radial-gradient(1200px 520px at 50% -260px, var(--halo-accent), transparent 70%);
   background-attachment: fixed;
   min-height: 100svh;
 }
@@ -313,7 +313,17 @@ ol {
 }
 
 ::selection {
-  background: var(--accent-border);
+  background: var(--accent-bg-strong);
+  color: var(--text-primary);
+}
+
+/* Display type: the serif is for titles a person reads as a title, never
+   for labels or data. */
+.display {
+  font-family: var(--serif);
+  font-weight: var(--weight-regular);
+  letter-spacing: -0.01em;
+  line-height: 1.02;
 }
 
 /* Thin scrollbars that still read on dark surfaces */
@@ -341,6 +351,36 @@ ol {
   }
   50% {
     opacity: 0.45;
+  }
+}
+
+@keyframes cm-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cm-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes cm-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--accent-bg-strong);
+  }
+  50% {
+    box-shadow: 0 0 0 6px var(--accent-bg-soft);
   }
 }
 

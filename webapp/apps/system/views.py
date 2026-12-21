@@ -15,6 +15,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import scripts.contract as contract
 import scripts.worker as worker
 
 from apps.engine.http import serve_file
@@ -28,6 +29,20 @@ class ReadinessView(APIView):
 
     def get(self, request):
         return Response(workers_service.readiness())
+
+
+class ContractView(APIView):
+    """GET /api/v1/system/contract/ - the versioned integration contract.
+
+    scripts.contract's document verbatim: what an external orchestrator
+    (NeuroSpace/MAGI) may ask of this studio, which steps end at a human
+    gate, where the audit trails are, and what is refused. ?static=1 drops
+    the host-specific capabilities half. Read-only and side-effect free.
+    """
+
+    def get(self, request):
+        static = (request.query_params.get("static") or "").lower() in ("1", "true", "yes")
+        return Response(contract.build(include_capabilities=not static))
 
 
 class GpuJobListView(APIView):

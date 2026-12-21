@@ -253,6 +253,18 @@ provider (`gemini`, `api`), publishing anything publicly, and any spending.
 `READY_FOR_REVIEW` is the hard stop. Nothing downstream of it is automated,
 and no code path may set a production-grade claim on a person's behalf.
 
+## External orchestration
+
+`scripts/contract.py` publishes a versioned integration contract -
+`./content-machine contract [--json|--static]` and
+`GET /api/v1/system/contract/` - describing the operations an outside
+orchestrator (NeuroSpace, governed by MAGI) may delegate, each with its cost
+class and whether it ends at a human gate, plus the boundaries that are
+enforced in code and where each audit trail lives. It is derived from the
+existing read models and decides nothing; the running system wins over the
+document. Content Machine requires no orchestrator. `docs/NEUROSPACE_CONTRACT.md`
+covers the versioning policy and what is deliberately out of scope.
+
 ## Testing
 
 ```bash

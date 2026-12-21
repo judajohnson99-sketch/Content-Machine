@@ -133,7 +133,7 @@ export function NewProjectPage() {
   return (
     <div>
       <PageHeader
-        backTo={{ to: "/", label: "Dashboard" }}
+        backTo={{ to: "/", label: "Studio" }}
         eyebrow="New production"
         title="Start a production"
         description="Describe what you want and the studio works out the rest - concept, research brief, imagery, sound and edit. A saved direction from the catalogue below is the other way in."
@@ -299,7 +299,7 @@ export function NewProjectPage() {
                       </Badge>
                       <Badge tone={READINESS_TONE[selected.readiness.audio]}>audio {selected.readiness.audio}</Badge>
                       <Badge tone={READINESS_TONE[selected.readiness.research]}>
-                        {selected.requires_subject_research ? "source-backed research" : "no research needed"}
+                        {selected.requires_subject_research ? "audience + fact research" : "audience & format research"}
                       </Badge>
                     </div>
                     {selected.readiness.notes.length > 0 && (
