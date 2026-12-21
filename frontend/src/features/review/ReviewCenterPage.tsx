@@ -5,9 +5,9 @@ import { listProjects } from "../../api/projects";
 import { StatusBadge } from "../../components/StatusBadge";
 import { ReviewPanel } from "../../components/ReviewPanel";
 import { PageHeader } from "../../components/ui/PageHeader";
-import { Card } from "../../components/ui/Card";
+import { fileUrl } from "../../api/assets";
 import { EmptyState, ErrorState, SkeletonRows } from "../../components/ui/States";
-import { ChevronIcon, CheckCircleIcon } from "../../components/ui/icons";
+import { CheckCircleIcon, FilmIcon } from "../../components/ui/icons";
 import { isReviewable } from "../../lib/projectStatus";
 import styles from "./ReviewCenterPage.module.css";
 
@@ -23,26 +23,26 @@ export function ReviewCenterPage() {
     refetchInterval: 20_000, // live-computed on the server, no cache (plan §9)
   });
 
-  const queue = (data ?? []).filter((p) => isReviewable(p.overall_status));
+  const queue = (data ?? []).filter((p) => !p.archived && !p.approved && isReviewable(p.overall_status));
   const ready = queue.filter((p) => p.overall_status === "READY_FOR_REVIEW").length;
+  const current = queue.find((p) => p.video_id === expanded) ?? null;
 
   return (
-    <div>
+    <div className={styles.page}>
       <PageHeader
-        eyebrow="Human review"
-        title="Review Center"
+        eyebrow="Review"
+        title="Your eyes, your call"
         description={
           data
-            ? `${queue.length} project${queue.length === 1 ? "" : "s"} awaiting a decision · ${ready} ready, ${queue.length - ready} blocked. Media first, evidence second, decision last.`
-            : "Projects whose verdict is READY_FOR_REVIEW or NEEDS_ATTENTION - approve or reject against the project's current gate state."
+            ? `${queue.length} film${queue.length === 1 ? "" : "s"} waiting · ${ready} clear to approve, ${queue.length - ready} with something to settle. Watch first, then decide - or send it back with notes.`
+            : "Films waiting for your decision."
         }
       />
 
       {isLoading && <SkeletonRows count={4} />}
       {isError && (
         <ErrorState
-          title="Failed to load projects"
-          where="GET /api/v1/projects/"
+          title="Couldn't load the review queue"
           description={(error as Error).message}
         />
       )}
@@ -51,25 +51,25 @@ export function ReviewCenterPage() {
         <EmptyState
           icon={<CheckCircleIcon width={26} height={26} />}
           title="Nothing awaiting review."
-          description="Every project is either still in progress or already has a final decision recorded."
+          description="Every film is either still being made or already has your decision."
         />
       )}
 
       {data && queue.length > 0 && (
-        <ul className={styles.list}>
-          {queue.map((p) => {
-            const open = expanded === p.video_id;
-            return (
-              <li key={p.video_id}>
-                <Card padded={false} className={`${styles.row} ${open ? styles.rowOpen : ""}`}>
+        <div className={styles.layout}>
+          <ul className={styles.list} aria-label="Review queue">
+            {queue.map((p) => {
+              const open = expanded === p.video_id;
+              return (
+                <li key={p.video_id}>
                   <button
                     type="button"
-                    className={styles.rowHead}
+                    className={`${styles.row} ${open ? styles.rowOpen : ""}`}
                     onClick={() => setExpanded(open ? null : p.video_id)}
                     aria-expanded={open}
                   >
-                    <span className={styles.chevron}>
-                      <ChevronIcon direction={open ? "down" : "right"} />
+                    <span className={styles.thumb}>
+                      {p.preview_image ? <img src={fileUrl(p.video_id, p.preview_image)} alt="" loading="lazy" /> : <FilmIcon width={16} height={16} />}
                     </span>
                     <span className={styles.rowMain}>
                       <span className={styles.rowTitle}>{p.selected_title || p.video_id}</span>
@@ -77,26 +77,28 @@ export function ReviewCenterPage() {
                         {p.video_id}
                         {p.niche ? ` · ${p.niche.replace(/_/g, " ")}` : ""}
                       </span>
-                    </span>
-                    <span className={styles.rowStatus}>
                       <StatusBadge status={p.overall_status} />
                     </span>
                   </button>
-                  {open && (
-                    <div className={styles.panelWrap}>
-                      <ReviewPanel videoId={p.video_id} />
-                      <p className={styles.rowFooter}>
-                        <Link to={`/projects/${p.video_id}`} className={styles.rowLink}>
-                          Open full workspace →
-                        </Link>
-                      </p>
-                    </div>
-                  )}
-                </Card>
-              </li>
-            );
-          })}
-        </ul>
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className={styles.detail}>
+            {current ? (
+              <div className={styles.panelWrap} key={current.video_id}>
+                <header className={styles.detailHead}>
+                  <h2 className={styles.detailTitle}>{current.selected_title || current.video_id}</h2>
+                  <Link to={`/projects/${current.video_id}`} className={styles.rowLink}>Open the production →</Link>
+                </header>
+                <ReviewPanel videoId={current.video_id} />
+              </div>
+            ) : (
+              <EmptyState compact title="Choose a film" description="Pick one from the queue to watch it and decide." />
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

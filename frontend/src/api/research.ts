@@ -1,5 +1,7 @@
 import { apiGet, apiPut, ApiError } from "./client";
-import type { ResearchBrief, FindingsArtifact, ResearchInfluence } from "../types/research";
+import type {
+  ResearchBrief, FindingsArtifact, ResearchInfluence, CompetitorIntel, CreativeProfile, ProfileChanges,
+} from "../types/research";
 
 // A brief/findings artifact that does not exist yet is a normal state (most
 // projects have neither), not an error - callers get null instead of a
@@ -30,4 +32,16 @@ export function getResearchFindings(videoId: string): Promise<FindingsArtifact |
 
 export function getResearchInfluence(videoId: string): Promise<ResearchInfluence | null> {
   return getOrNull<ResearchInfluence>(`/projects/${videoId}/research/influence/`);
+}
+
+export function getCompetitorIntel(videoId: string): Promise<CompetitorIntel | null> {
+  return getOrNull<CompetitorIntel>(`/projects/${videoId}/research/intelligence/`);
+}
+
+export function getProfile(videoId: string): Promise<CreativeProfile> {
+  return apiGet<CreativeProfile>(`/projects/${videoId}/profile/`);
+}
+
+export function saveProfile(videoId: string, changes: ProfileChanges): Promise<CreativeProfile> {
+  return apiPut<CreativeProfile>(`/projects/${videoId}/profile/`, changes);
 }

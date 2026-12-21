@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -235,3 +237,38 @@ class TestShippedVault(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefreshBoundsTest(unittest.TestCase):
+    """Semantic extraction is chunked small enough to finish, and one failed
+    pass is retried with half the chunk instead of leaving a half-built graph."""
+
+    def args(self, backend="claude-cli"):
+        return types.SimpleNamespace(backend=backend, force=False)
+
+    def test_slow_backends_run_one_small_chunk_at_a_time(self):
+        argv = knowledge._extract_argv("graphify", self.args(), 12000)
+        self.assertIn("--token-budget", argv)
+        self.assertEqual(argv[argv.index("--token-budget") + 1], "12000")
+        self.assertEqual(argv[argv.index("--max-concurrency") + 1], "1")
+        self.assertIn("--api-timeout", argv)
+        self.assertNotIn("--max-concurrency", knowledge._extract_argv("graphify", self.args("gemini"), 12000))
+
+    def test_a_failed_extraction_is_retried_once_with_half_the_chunk(self):
+        calls = []
+
+        def run(argv):
+            calls.append(argv)
+            return 1 if len(calls) == 1 else 0
+
+        with unittest.mock.patch.object(knowledge, "_run", side_effect=run), \
+             unittest.mock.patch.object(knowledge, "cmd_status", return_value=0), \
+             unittest.mock.patch.object(knowledge, "GRAPH_DIR", Path(tempfile.mkdtemp())), \
+             unittest.mock.patch.object(knowledge, "GRAPH_JSON", Path(__file__)), \
+             unittest.mock.patch.object(knowledge, "GRAPH_HTML", Path(__file__)), \
+             unittest.mock.patch.object(knowledge, "GRAPH_REPORT", Path(__file__)):
+            rc = knowledge._refresh("graphify", self.args())
+        self.assertEqual(rc, 0)
+        budgets = [a[a.index("--token-budget") + 1] for a in calls if "extract" in a]
+        self.assertEqual(budgets[:2], [str(knowledge.SEMANTIC_TOKEN_BUDGET),
+                                       str(knowledge.SEMANTIC_TOKEN_BUDGET // 2)])

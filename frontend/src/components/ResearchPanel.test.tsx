@@ -33,7 +33,7 @@ describe("ResearchPanel", () => {
     renderWithClient(<ResearchPanel videoId="abc" />);
 
     expect(await screen.findByText(/no findings yet/i)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/sleep ambience/i)).toHaveValue("");
+    expect(screen.getByText(/Not set · change it under/)).toBeInTheDocument();
   });
 
   it("loads an existing brief into the form", async () => {
@@ -42,20 +42,19 @@ describe("ResearchPanel", () => {
 
     renderWithClient(<ResearchPanel videoId="abc" />);
 
-    expect(await screen.findByDisplayValue("sleep ambience")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("cozy rainy night")).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("cozy rainy night")).toBeInTheDocument();
+    expect(screen.getByText(/sleep ambience · change it under/)).toBeInTheDocument();
     expect(screen.getByDisplayValue("gentle pacing")).toBeInTheDocument();
   });
 
-  it("saves the edited brief with comma-separated likes/dislikes split into a list", async () => {
-    vi.spyOn(researchApi, "getResearchBrief").mockResolvedValue(null);
+  it("saves the edited brief, keeping the niche the creative profile owns", async () => {
+    vi.spyOn(researchApi, "getResearchBrief").mockResolvedValue({ ...brief, creative_intent: null });
     vi.spyOn(researchApi, "getResearchFindings").mockResolvedValue(null);
     const save = vi.spyOn(researchApi, "saveResearchBrief").mockResolvedValue(brief);
 
     renderWithClient(<ResearchPanel videoId="abc" />);
     await screen.findByText(/no findings yet/i);
 
-    await userEvent.type(screen.getByPlaceholderText(/sleep ambience/i), "sleep ambience");
     await userEvent.type(screen.getByPlaceholderText(/what is this video/i), "cozy rainy night");
     await userEvent.click(screen.getByRole("button", { name: "Save brief" }));
 
@@ -79,7 +78,7 @@ describe("ResearchPanel", () => {
     expect(screen.getByRole("link", { name: "Example" })).toHaveAttribute("href", "https://x.test");
   });
 
-  it("save button stays disabled with no niche entered", async () => {
+  it("save button stays disabled while the production has no niche", async () => {
     vi.spyOn(researchApi, "getResearchBrief").mockResolvedValue(null);
     vi.spyOn(researchApi, "getResearchFindings").mockResolvedValue(null);
 

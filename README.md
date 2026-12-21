@@ -1009,6 +1009,82 @@ Full architecture (shared-domain boundary, Celery/`worker.py` ownership
 split, Postgres data-ownership table, concurrency, human-review domain
 operation): `/root/.claude/plans/effervescent-snuggling-lighthouse.md`.
 
+### Dashboard from a phone (`./dashboard`)
+
+One command runs the control centre for use from a phone over an SSH
+tunnel: Django on `127.0.0.1:8000`, Vite on `127.0.0.1:5173` and the Celery
+job worker, each in its own window of a tmux session named `dash`, so all
+three survive an SSH disconnect. Nothing binds `0.0.0.0`; the tunnel is the
+only way in.
+
+```bash
+./dashboard start      # idempotent; prints the phone instructions
+./dashboard status     # running/stopped, pid, port, health check per service
+./dashboard logs       # last 40 lines of each; logs api|ui|worker [-n N] [-f]
+./dashboard restart    # stop, then start
+./dashboard stop       # stops all three and closes the "dash" session only
+```
+
+The job worker is a supervised service, not something to remember to start.
+Every action the UI offers (Produce, Research, Render) is a `PipelineRun` row
+plus a Celery task; with no worker consuming the queue those rows sit in
+`QUEUED` indefinitely and the page shows a job that merely looks slow. It
+holds no port, so `status` identifies it by its Celery node name
+(`cm-dash@<host>`) and health-checks it with `celery inspect ping` - a
+`SILENT` answer means the process is alive but not serving. A worker this
+script did not start is reported as `FOREIGN` and left alone, never killed.
+
+`restart` is the required step after a dependency upgrade: a long-lived
+worker holds its imports in memory, so upgrading Django underneath one makes
+the next task fail with an `ImportError` instead of running - the row stays
+`QUEUED`, because the task dies before it can mark itself `RUNNING`.
+
+From Termux on the phone (`pkg install openssh` once):
+
+```bash
+ssh -N -L 5173:127.0.0.1:5173 -L 8000:127.0.0.1:8000 root@74.208.207.251
+```
+
+then open `http://localhost:5173` - `localhost`, not `127.0.0.1`, because
+the UI calls the API at `http://localhost:8000/api/v1` and the session
+cookie only travels when the two hostnames agree.
+
+The API runs under `cmweb.settings.dashboard`, a dev mode for plain HTTP
+through the tunnel: no SSL redirect, no HSTS, no `Secure`-only cookies, and
+only the tunnelled `:5173` origin trusted for CORS/CSRF. `prod.py` is
+untouched. `start` never kills anything: if a port is held by a process it
+did not start, it names the holder and exits non-zero. Logs are appended to
+`.dashboard/{api,ui,worker}.log` (gitignored). `DASHBOARD_API_PORT` /
+`DASHBOARD_UI_PORT` move both servers, e.g. to run a second copy beside a
+running one; the printed tunnel command follows them. tmux is installed with
+apt only if missing, and `start` says so when it does.
+
+### Review, revisions and the research chain
+
+A production moves through seven steps in the Studio - Idea, Research,
+Direction, Assets, Production, Review, Publish - derived from artefacts on
+disk, never from a separate progress record.
+
+- **Request changes** (`POST /api/v1/projects/{id}/revisions/`
+  `{feedback, areas[], expected_digest}`; areas from `research`,
+  `direction`, `visuals`, `audio`, `edit`) is the rejection that moves work
+  forward: `scripts.project.start_revision()` records the rejection, moves
+  the rejected cut (and only the named areas) into `revisions/<n>/`, hands
+  the reviewer's words to the creative prompts as notes they must address,
+  and the view starts Produce. Everything not named is reused. A plain
+  **Reject** still exists and only records the decision.
+- Recording a visual or audio grade re-evaluates the gate
+  (`reevaluate_gate()`, also `POST .../gate/`), so a grade no longer leaves
+  every decision refused as "stale" until a re-render.
+- Research is a cost-ordered chain (`SEARCH_PROVIDER`, see `.env.example`):
+  SearXNG, Brave and the YouTube Data API first (free), keyless Wikipedia as
+  background reference only, then any explicitly named paid provider last.
+  Failing providers cool down (`.runtime/provider_health.json`); paid calls
+  are estimated into `.runtime/provider_spend.jsonl` and refused past
+  `DAILY_SPEND_LIMIT_USD`. The writing model chain (`LLM_PROVIDER`, optional
+  `OLLAMA_URL`) follows the same rules, and the creative stage no longer
+  calls the model when every field it would write already exists.
+
 ## Owner media and editable assembly
 
 Existing owner-provided media is a valid production input. The recursive,

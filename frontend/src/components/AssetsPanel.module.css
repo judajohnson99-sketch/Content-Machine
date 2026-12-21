@@ -76,7 +76,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: var(--space-3);
 }
 
@@ -294,4 +294,21 @@
     grid-column: 1;
     grid-row: auto;
   }
+}
+
+.moreShots {
+  display: block;
+  width: 100%;
+  padding: var(--space-3);
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.moreShots:hover {
+  color: var(--text-primary);
+  background: var(--tint-1);
 }

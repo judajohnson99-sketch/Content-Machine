@@ -29,6 +29,10 @@ class StageRequestSerializer(serializers.Serializer):
 class ResearchRequestSerializer(StageRequestSerializer):
     concept_id = serializers.CharField(required=False, allow_null=True, default=None)
     force = serializers.BooleanField(default=False)
+    # Research on demand: one question the creator asked, answered from
+    # sources and added to the findings (scripts.research.research_question).
+    question = serializers.CharField(required=False, allow_null=True, allow_blank=True,
+                                     default=None, max_length=300)
 
 
 class CreativeRequestSerializer(StageRequestSerializer):
@@ -69,7 +73,8 @@ class RunRequestSerializer(StageRequestSerializer):
 
 
 class ProduceRequestSerializer(StageRequestSerializer):
-    image_source = serializers.ChoiceField(choices=["automatic", "generated", "procedural"], required=False, allow_null=True)
+    image_source = serializers.ChoiceField(
+        choices=["automatic", "generated", "library", "procedural"], required=False, allow_null=True)
     concept_id = serializers.CharField(required=False, allow_null=True, default=None)
     duration = serializers.FloatField(required=False, allow_null=True, default=None)
     production_grade_visuals = serializers.BooleanField(

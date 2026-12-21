@@ -165,6 +165,10 @@ function AudioSection({ videoId, assets }: { videoId: string; assets: ProjectAss
   );
 }
 
+// A two-hour film is hundreds of shots. The first few show the shape of
+// the plan; the rest are one click away rather than a wall of rows.
+const SHOTS_PREVIEW = 8;
+
 // Whose each picture is and on what terms. Shown, never inferred: these are
 // the records the render, the package and the Kdenlive handoff carry.
 function VisualSourcesSection({ assets }: { assets: ProjectAssets }) {
@@ -217,6 +221,8 @@ function VisualSourcesSection({ assets }: { assets: ProjectAssets }) {
 
 function StoryboardSection({ assets }: { assets: ProjectAssets }) {
   const board = assets.storyboard;
+  const [showAll, setShowAll] = useState(false);
+  const shots = board ? (showAll ? board.scenes : board.scenes.slice(0, SHOTS_PREVIEW)) : [];
   return (
     <section>
       <h4 className={styles.sectionTitle}>
@@ -243,7 +249,7 @@ function StoryboardSection({ assets }: { assets: ProjectAssets }) {
               </tr>
             </thead>
             <tbody>
-              {board.scenes.map((s) => (
+              {shots.map((s) => (
                 <tr key={s.scene_id}>
                   <td className={styles.mono}>{s.scene_id}</td>
                   <td>{s.section ?? "—"}</td>
@@ -263,6 +269,11 @@ function StoryboardSection({ assets }: { assets: ProjectAssets }) {
               ))}
             </tbody>
           </table>
+          {board.scenes.length > SHOTS_PREVIEW && (
+            <button type="button" className={styles.moreShots} onClick={() => setShowAll((v) => !v)} aria-expanded={showAll}>
+              {showAll ? "Show fewer shots" : `Show all ${board.scenes.length} shots`}
+            </button>
+          )}
         </div>
       )}
     </section>

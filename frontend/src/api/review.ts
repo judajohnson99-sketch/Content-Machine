@@ -1,7 +1,8 @@
 import { apiGet, apiPost } from "./client";
 import type {
-  AudioGradeClaim, ReviewDecision, ReviewDecisionKind, VisualGradeClaim,
+  AudioGradeClaim, ReviewDecision, ReviewDecisionKind, RevisionArea, RevisionResult, VisualGradeClaim,
 } from "../types/review";
+import type { StatusReport } from "../types/project";
 
 export function listReviewDecisions(videoId: string): Promise<ReviewDecision[]> {
   return apiGet<ReviewDecision[]>(`/projects/${videoId}/review-decisions/`);
@@ -50,4 +51,28 @@ export function recordAudioGrade(
     production_grade: productionGrade,
     notes,
   });
+}
+
+// Reject the current cut with notes and start the next one. The server
+// records the rejection, keeps the rejected cut under revisions/, redoes
+// only the named areas and starts Produce. `run` is null (with run_error
+// saying why) when the project was busy - the revision is still recorded
+// and Produce resumes it.
+export function startRevision(
+  videoId: string,
+  feedback: string,
+  areas: RevisionArea[],
+  expectedDigest: string,
+): Promise<RevisionResult> {
+  return apiPost<RevisionResult>(`/projects/${videoId}/revisions/`, {
+    feedback,
+    areas,
+    expected_digest: expectedDigest,
+  });
+}
+
+// Re-derive the gate verdict from what is on disk now. Grants nothing; it is
+// how a digest moved by a grade (or any edit) is refreshed without a render.
+export function reevaluateGate(videoId: string): Promise<StatusReport> {
+  return apiPost<StatusReport>(`/projects/${videoId}/gate/`, {});
 }

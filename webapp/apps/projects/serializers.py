@@ -68,6 +68,26 @@ class ResearchBriefSerializer(serializers.Serializer):
         max_length=2000, required=False, allow_null=True, allow_blank=True, default=None)
 
 
+class ProfileStyleSerializer(serializers.Serializer):
+    visual = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    audio = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    tone = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    pacing = serializers.ChoiceField(choices=("slow", "moderate", "brisk"), required=False)
+    editing = serializers.ChoiceField(choices=("dissolves", "cuts", "mixed"), required=False)
+
+
+class ProfileSerializer(serializers.Serializer):
+    """PUT /api/v1/projects/{id}/profile/ body. Every key optional: only what
+    is sent changes. scripts.creative_profile.set_profile re-validates."""
+    niche = serializers.CharField(max_length=60, required=False)
+    format = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    audience = serializers.CharField(max_length=600, required=False, allow_blank=True)
+    subject = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    search = serializers.ListField(child=serializers.CharField(max_length=80), required=False,
+                                   max_length=3)
+    style = ProfileStyleSerializer(required=False)
+
+
 class ProductionGoalSerializer(serializers.Serializer):
     """POST /api/v1/projects/from-goal/ body.
 
@@ -98,6 +118,12 @@ class ProjectDeleteSerializer(serializers.Serializer):
     confirm_video_id = serializers.CharField(max_length=64)
     reason = serializers.CharField(required=False, allow_blank=True, default="",
                                    max_length=500)
+
+
+class PictureSourceSerializer(serializers.Serializer):
+    """PUT /api/v1/projects/{id}/sourcing/ body: how this production's
+    pictures are sourced (scripts.project.PICTURE_SOURCE_MODES)."""
+    mode = serializers.ChoiceField(choices=["automatic", "generated", "library", "procedural"])
 
 
 class VisualAssetSearchSerializer(serializers.Serializer):

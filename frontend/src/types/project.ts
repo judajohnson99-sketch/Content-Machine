@@ -13,6 +13,10 @@ export interface ProjectSummary {
   /** A project-relative still (thumbnail, scene image or staged media), or
    *  null when the production has produced no picture yet. */
   preview_image?: string | null;
+  /** The most recent human review decision was approval. */
+  approved?: boolean;
+  /** The revision this production is on (0 = the original cut). */
+  revision?: number;
 }
 
 export interface StatusReport {
@@ -49,4 +53,55 @@ export interface ProjectDetail {
   // The other keys are per-stage outcomes scripts.project records as
   // it goes (render, audio, visuals, scenes, storyboard, subject_research…).
   status?: ({ overall?: string; gate_digest?: string | null } & Record<string, string | null | undefined>) | null;
+  publish?: { approved_by_human?: boolean } | null;
+  revisions?: RevisionEntry[];
+  /** Set by scripts.project.set_archived: who hid it, when and why. */
+  archived?: { at: string; by: string; reason: string } | null;
+}
+
+// One round of "not yet - here is what to change". Written by
+// scripts.project.start_revision(); the feedback is the reviewer's words,
+// verbatim, and `areas` is what they asked to be redone.
+export interface RevisionEntry {
+  number: number;
+  utc: string;
+  reviewer: string;
+  feedback: string;
+  areas: string[];
+  /** True when the reviewer named no areas and the studio read them from the feedback. */
+  areas_inferred?: boolean;
+  invalidated: string[];
+  archived_to: string | null;
+  state?: string;
+  finished_utc?: string;
+}
+
+// scripts.project.deletion_plan, relayed verbatim by GET .../deletion/.
+export interface DeletionPlan {
+  video_id: string;
+  title: string | null;
+  deletable: boolean;
+  refusals: string[];
+  remove: string[];
+  keep: { path: string; why: string }[];
+  cancel_jobs: string[];
+}
+
+export type PictureSourceMode = "automatic" | "generated" | "library" | "procedural";
+export type PictureSource = "library" | "comfyui" | "comfyui_queued" | "abstract" | "blocked";
+
+// scripts.project.asset_sourcing: the stored choice, what the next produce
+// would do with it, and which sources exist on this host right now.
+export interface AssetSourcing {
+  video_id: string;
+  mode: PictureSourceMode;
+  pictures: { source: PictureSource; require_depicted: boolean; reason: string };
+  last_decision: { source: PictureSource; reason: string; utc: string } | null;
+  procedural_acceptable: boolean;
+  sound: Record<"music" | "ambience" | "sfx", "library" | "generated">;
+  providers: {
+    comfyui: { available: boolean; enrolled: boolean; state: string; detail: string };
+    licensed: { available: boolean; provider: string; detail: string };
+    library: { available: boolean; images: number; audio: number };
+  };
 }

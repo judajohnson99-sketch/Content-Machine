@@ -1179,6 +1179,34 @@ def _assets_present(job):
     return bool(job.get("assets")) and all(Path(p).is_file() for p in job["assets"])
 
 
+def _owned_by(job, out_dir):
+    """A reused job's assets, as files in *this* caller's ``out_dir``.
+
+    Jobs are keyed by what was asked for, so a second production asking for
+    the same picture reuses the first one's - but the files live in the
+    first production's folder. Handing back those paths left the second
+    production with images it did not own (and none at all once the first
+    was deleted). Reuse therefore copies the bytes in, never re-generates
+    them, and returns a view of the job pointing at the copies; the stored
+    job record is left as it was.
+    """
+    import shutil
+    out = Path(out_dir)
+    assets = []
+    for src in job["assets"]:
+        src = Path(src)
+        dest = out / src.name
+        if src.resolve() != dest.resolve():
+            out.mkdir(parents=True, exist_ok=True)
+            if not dest.is_file() or dest.stat().st_size != src.stat().st_size:
+                shutil.copy2(src, dest)
+        assets.append(str(dest))
+    view = dict(job)
+    view["assets"] = assets
+    view["out_dir"] = str(out)
+    return view
+
+
 # --- Router ----------------------------------------------------------------
 
 class Router:
@@ -1268,7 +1296,7 @@ class Router:
             log.info("job %s already completed (%d asset(s)); reusing",
                      job_id, len(existing["assets"]))
             existing["reused"] = True
-            return existing
+            return _owned_by(existing, out_dir)
 
         job = existing or {
             "job_id": job_id,

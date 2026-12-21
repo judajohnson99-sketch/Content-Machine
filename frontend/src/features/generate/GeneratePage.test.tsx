@@ -33,7 +33,9 @@ const readiness: HostReadiness = {
     workers: [
       {
         worker_id: "home-gpu-01", state: "OFFLINE", capabilities: ["comfyui", "sd15"],
+        verified_capabilities: { comfyui: null, sd15: true },
         revoked: false, enrolled_at: null, last_heartbeat_at: null, heartbeat_age_seconds: null,
+        status_at: null, status_age_seconds: null,
         heartbeats: 0, status: { checkpoints: ["DreamShaper_8_pruned.safetensors"] },
       },
     ],

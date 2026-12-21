@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { createFromGoal, type GoalResult } from "../../api/concepts";
 import { triggerStage } from "../../api/pipeline";
 import { ApiError } from "../../api/client";
@@ -12,10 +12,13 @@ import styles from "./GoalComposer.module.css";
 
 const EXCERPT_SECONDS = 90;
 
+// Deliberately different niches and formats: the studio is not a sleep
+// channel, and the examples should not suggest it is.
 const EXAMPLES = [
-  "Create a 2-hour psychedelic Dreamdrip sleep experience with rain and ambient music",
+  "A six-minute narrated explainer on how coffee is roasted, for home baristas",
   "A 30-minute rainy-window study session with warm lamplight and no narration",
-  "A one-hour winter forest night for deep sleep, wind and distant owls",
+  "A ten-minute history of the first home video game consoles, brisk and curious",
+  "A 2-hour psychedelic Dreamdrip sleep experience with rain and ambient music",
 ];
 
 // The dashboard's front door. An operator says what they want in a sentence;
@@ -25,7 +28,10 @@ const EXAMPLES = [
 // and what it understood is shown back before the run starts.
 export function GoalComposer() {
   const navigate = useNavigate();
-  const [goal, setGoal] = useState("");
+  // The Studio's front-door prompt hands its sentence over as ?goal=, so a
+  // production started there arrives here already described.
+  const [params] = useSearchParams();
+  const [goal, setGoal] = useState(() => params.get("goal") ?? "");
   const [minutes, setMinutes] = useState("");
   const [preview, setPreview] = useState(true);
   const [startNow, setStartNow] = useState(true);

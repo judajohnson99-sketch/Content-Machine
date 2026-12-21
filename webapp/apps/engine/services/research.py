@@ -62,3 +62,23 @@ def get_influence(video_id):
         "scene_count": None,
         "timeline_seconds": None,
     }
+
+
+def get_intelligence(video_id):
+    """Competitor intelligence (scripts.youtube_intel), or None if not gathered."""
+    import scripts.youtube_intel as youtube_intel
+    return youtube_intel.load_intel(video_id)
+
+
+def get_profile(video_id):
+    """Niche, format and creative style (scripts.creative_profile)."""
+    import scripts.creative_profile as creative_profile
+    return creative_profile.get_profile(video_id)
+
+
+def set_profile(video_id, changes, editor):
+    """Apply the creator's profile edits under the project lock."""
+    import scripts.creative_profile as creative_profile
+    import scripts.project as project
+    with project.project_lock(video_id):
+        return creative_profile.set_profile(video_id, changes, editor=editor)

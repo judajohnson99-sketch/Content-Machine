@@ -53,9 +53,15 @@ function Decision({ decision, applied }: { decision: ResearchDecision; applied: 
       </div>
       <p className={styles.rationale}>{decision.rationale}</p>
       <div className={styles.evidence}>
-        <Badge tone={decision.confidence === "VERIFIED" ? "success" : "warning"}>
-          {decision.confidence.toLowerCase()}
-        </Badge>
+        {decision.origin === "style" ? (
+          <Badge tone="accent">
+            {decision.confidence === "OPERATOR" ? "your creative style" : "inferred style"}
+          </Badge>
+        ) : (
+          <Badge tone={decision.confidence === "VERIFIED" ? "success" : "warning"}>
+            {decision.confidence.toLowerCase()}
+          </Badge>
+        )}
         {decision.source_urls.slice(0, 4).map((url) => (
           <a key={url} href={url} target="_blank" rel="noreferrer" className={styles.source}>
             {hostname(url)}
@@ -102,15 +108,25 @@ export function ResearchInfluencePanel({ videoId }: { videoId: string }) {
     );
   }
 
-  const appliedKeys = new Set(Object.keys(influence.applied));
+  // Research and the creative style can both propose a value for the same
+  // parameter; only the one whose value the build used counts as applied.
+  const isApplied = (decision: ResearchDecision) => {
+    if (!(decision.parameter in influence.applied)) return false;
+    const used = influence.applied[decision.parameter];
+    const rivals = influence.decisions.filter((d) => d.parameter === decision.parameter);
+    if (rivals.length < 2) return true;
+    return typeof used === "number" && typeof decision.value === "number"
+      ? Math.abs(used - decision.value) < 0.01
+      : used === decision.value;
+  };
   return (
     <div>
       <ul className={styles.list}>
         {influence.decisions.map((decision) => (
           <Decision
-            key={`${decision.parameter}-${decision.value}`}
+            key={`${decision.parameter}-${decision.origin ?? "research"}-${String(decision.value)}`}
             decision={decision}
-            applied={appliedKeys.has(decision.parameter)}
+            applied={isApplied(decision)}
           />
         ))}
       </ul>

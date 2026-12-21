@@ -1,0 +1,57 @@
+{
+  "id": "dreamdrip-private-test-001",
+  "niche": "adult_sleep",
+  "kind": "adopted",
+  "working_title_pattern": "Dreamdrip: The Violet Passage | Private Review | Longplay",
+  "tagline": "Drift through a twilight shoreline, luminous gardens, and celestial temples in a private visual dream.",
+  "creative_intent": "To feel like stepping across an ethereal threshold where digital imagination melts into quiet water.",
+  "target_audience": "Viewers seeking surreal, dreamlike escapism and aesthetic visual portfolios during late-night relaxation.",
+  "video_length_minutes": 30,
+  "visual_concept": "Twilight shores transition into violet portals, floating cloudscapes, luminous botanical gardens, and polished celestial temples before dissolving back into still water. The palette centers on deep indigos, glowing violets, and warm starlight accents on obsidian and marble materials. Slow, fluid camera drifts bridge each surreal space.",
+  "audio_concept": "Chord-based ambient music pads lead the sonic landscape, supported by continuous night ambience and the gentle lapping of still water. Occasional soft wind tones drift through the portal transitions without relying on unverified external tracks.",
+  "content_format": "A private review and ambient walkthrough of owner-generated ComfyUI portal imagery.",
+  "narration": "silent",
+  "creative_style": {
+    "tone": "surreal, meditative, unhurried",
+    "pacing": "slow",
+    "editing": "dissolves",
+    "source": "inferred"
+  },
+  "monetization_hypothesis": "UNVERIFIED - derived from an operator goal, not from measured performance.",
+  "production_complexity": 2,
+  "generation_dependence": 3,
+  "risks": [
+    "Derived from a one-line goal; the audience and format assumptions behind it are untested."
+  ],
+  "scores": {
+    "uncertainty_reduction": 3,
+    "generalizability": 3,
+    "repeatability": 4,
+    "monetization_clarity": 2,
+    "policy_risk": 3
+  },
+  "audio_source_requirement": "licensed_or_recorded",
+  "spec_template": "templates/long_slow_motion_ambient.json",
+  "procedural_visuals_acceptable": false,
+  "requires_subject_research": false,
+  "continue_evidence": "The finished video holds attention for its full length and the research behind it proved out.",
+  "kill_evidence": "Research contradicts the premise, or the finished video cannot be watched for its stated length.",
+  "assumptions_requiring_research": [
+    "The owner ComfyUI images are ready for assembly.",
+    "Local ambient synthesis can replace external library audio.",
+    "The private review status means the video remains unlisted or restricted.",
+    "Viewers appreciate surreal portal journeys over traditional narratives."
+  ],
+  "goal_text": null,
+  "derived_utc": "2026-10-08T08:17:35Z",
+  "derived_concept_version": 1,
+  "derived_from_project": true,
+  "search_queries": [
+    "psychedelic ambient music for sleep",
+    "dreamy ambient visuals 1 hour"
+  ],
+  "profile_edited_fields": [
+    "search"
+  ],
+  "profile_edited_utc": "2026-10-08T08:19:36Z"
+}

@@ -51,7 +51,7 @@ describe("ReviewPanel", () => {
     renderWithClient(<ReviewPanel videoId="abc" />);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
-    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject & revise" })).toBeEnabled();
   });
 
   it("disables approve (but not reject) while blockers remain", async () => {
@@ -65,18 +65,39 @@ describe("ReviewPanel", () => {
 
     await waitFor(() => expect(screen.getByText("no title set")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject & revise" })).toBeEnabled();
   });
 
-  it("disables both decisions when the recorded gate_digest is stale", async () => {
+  it("disables both decisions when the recorded gate_digest is stale, and re-checks it once by itself", async () => {
     vi.spyOn(projectsApi, "getProject").mockResolvedValue(project());
     vi.spyOn(projectsApi, "getProjectStatus").mockResolvedValue(status({ digest_state: "CHANGED" }));
     vi.spyOn(reviewApi, "listReviewDecisions").mockResolvedValue([]);
+    const recheck = vi.spyOn(reviewApi, "reevaluateGate").mockResolvedValue(status({ digest_state: "CHANGED" }));
 
     renderWithClient(<ReviewPanel videoId="abc" />);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
-    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject & revise" })).toBeDisabled();
+    await waitFor(() => expect(recheck).toHaveBeenCalledTimes(1));
+  });
+
+  it("rejecting starts a revision; with no areas ticked the studio decides from the notes", async () => {
+    vi.spyOn(projectsApi, "getProject").mockResolvedValue(project());
+    vi.spyOn(projectsApi, "getProjectStatus").mockResolvedValue(status());
+    vi.spyOn(reviewApi, "listReviewDecisions").mockResolvedValue([]);
+    const start = vi.spyOn(reviewApi, "startRevision").mockResolvedValue({
+      revision: { number: 1, utc: "", reviewer: "owner", feedback: "too loud", areas: ["audio"],
+                  areas_inferred: true, invalidated: [], archived_to: "revisions/01", state: "PENDING" },
+      run: null, run_error: null,
+    });
+
+    renderWithClient(<ReviewPanel videoId="abc" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reject & revise" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Reject & revise" }));
+    await userEvent.type(screen.getByLabelText("What should change?"), "The rain is far too loud");
+    await userEvent.click(screen.getByRole("button", { name: "Reject & let Content Machine revise" }));
+
+    await waitFor(() => expect(start).toHaveBeenCalledWith("abc", "The rain is far too loud", [], "digest-1"));
   });
 
   it("submits the approval with the project's current gate_digest, never recomputing it", async () => {
@@ -104,8 +125,10 @@ describe("ReviewPanel", () => {
     );
 
     renderWithClient(<ReviewPanel videoId="abc" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reject & revise" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Reject & revise" }));
+    await userEvent.type(screen.getByLabelText("What should change?"), "not this one");
+    await userEvent.click(screen.getByRole("button", { name: "Reject without a new cut" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/expected_digest is stale/i);
   });

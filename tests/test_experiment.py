@@ -280,6 +280,7 @@ class TestConceptCatalog(unittest.TestCase):
         self.assertTrue(any("queue for the GPU worker" in n for n in entry["readiness"]["notes"]))
 
     def test_depicted_concept_is_runnable_when_the_gpu_worker_is_ready(self):
+        os.environ["TEST_MODE"] = "1"   # research is required too; the fixture answers it
         worker.enroll("home-gpu-01", ("comfyui",))
         worker.heartbeat("home-gpu-01", {"comfyui": "reachable at http://127.0.0.1:8188",
                                          "comfyui_reachable": True,
@@ -303,12 +304,22 @@ class TestConceptCatalog(unittest.TestCase):
         self.assertTrue(entry["procedural_visuals_acceptable"])
         self.assertIn("readiness", entry)
 
-    def test_procedural_concept_is_runnable_on_a_bare_host(self):
+    def test_procedural_concept_is_runnable_on_a_host_that_can_research(self):
+        os.environ["TEST_MODE"] = "1"
         catalog = experiment.concept_catalog()
         self.assertEqual(catalog["capabilities"]["depicted_image_providers"], [])
         entry = next(c for c in catalog["concepts"] if c["id"] == "sleep-brown-noise-dark")
         self.assertTrue(entry["readiness"]["runnable_now"])
         self.assertEqual(entry["readiness"]["notes"], [])
+
+    def test_every_concept_needs_research_even_without_factual_claims(self):
+        """A concept with nothing to fact-check is still researched for its
+        audience and format, so a host with no source cannot run it."""
+        catalog = experiment.concept_catalog()
+        entry = next(c for c in catalog["concepts"] if c["id"] == "sleep-brown-noise-dark")
+        self.assertEqual(entry["readiness"]["research"], "blocked")
+        self.assertFalse(entry["readiness"]["runnable_now"])
+        self.assertTrue(any("researched" in n for n in entry["readiness"]["notes"]))
 
     def test_depicted_concept_is_blocked_without_an_image_provider(self):
         catalog = experiment.concept_catalog()

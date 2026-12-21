@@ -8,6 +8,11 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  background: var(--grad-surface);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
 }
 
 .sectionTitle {
@@ -222,6 +227,192 @@
   display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+
+.lede {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  max-width: 60ch;
+}
+
+.grades {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.decision {
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-md);
+}
+
+.recheck {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--info-fg);
+  font-size: var(--text-sm);
+}
+
+.revisionForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  animation: cm-fade-up var(--dur-2) var(--ease-out) both;
+}
+
+.revisionLabel {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  padding: 0;
+}
+
+.areas {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-2);
+}
+
+.areas legend {
+  margin-bottom: var(--space-2);
+}
+
+.area {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--tint-1);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+
+.area:hover {
+  border-color: var(--border-strong);
+}
+
+.areaOn {
+  border-color: var(--ember);
+  background: var(--accent-bg);
+}
+
+.areaName {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.areaHint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.revisionNote {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.revisionList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.revisionItem {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.revisionNo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.revisionBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.revisionMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.revisionAreas {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.revisionAreas a {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 860px) {
+  .grades {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .section {
+    padding: var(--space-4);
+  }
+}
+
+.decisionHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.optional {
+  font-weight: var(--weight-regular, 400);
+  color: var(--text-tertiary);
+}
+
+.inferred {
+  color: var(--text-tertiary);
+}
+
+.rejectOnly {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.rejectOnly:hover:not(:disabled) {
+  color: var(--text-secondary);
 }
 
 .quality {

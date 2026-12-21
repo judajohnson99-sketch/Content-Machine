@@ -496,7 +496,7 @@ export function AssetCard({
 // The owner's own account of an asset: what it shows, where it came from and
 // what rights they hold. Newly scanned owner files receive a declared local
 // default; genuinely unknown third-party terms still stay unselectable.
-function AnnotationForm({ asset, onAnnotated }: { asset: LibraryAsset; onAnnotated: () => void }) {
+export function AnnotationForm({ asset, onAnnotated }: { asset: LibraryAsset; onAnnotated: () => void }) {
   const [description, setDescription] = useState(asset.description);
   const [source, setSource] = useState(asset.source);
   const [tags, setTags] = useState(asset.tags.join(", "));
@@ -631,7 +631,7 @@ export function ScanFolder({ onScanned }: { onScanned: () => void }) {
       <label className={styles.field}>
         <span>Folder or file on this machine</span>
         <input value={path} onChange={(e) => setPath(e.target.value)} required
-               placeholder="/home/you/Videos/dreamdrip/assets" />
+               placeholder="/home/you/Videos/assets" />
       </label>
       <Button size="sm" variant="primary" type="submit" disabled={mutation.isPending || !path.trim()}>
         {mutation.isPending ? "Inspecting…" : "Scan"}

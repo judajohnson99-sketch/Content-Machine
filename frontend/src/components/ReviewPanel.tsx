@@ -1,20 +1,22 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getProject, getProjectStatus } from "../api/projects";
-import { getAssets } from "../api/assets";
+import { fileUrl, getAssets } from "../api/assets";
 import {
-  listReviewDecisions, recordAudioGrade, recordReviewDecision, recordVisualGrade,
+  listReviewDecisions, reevaluateGate, recordAudioGrade, recordReviewDecision, recordVisualGrade, startRevision,
 } from "../api/review";
 import { ApiError } from "../api/client";
 import { StatusBadge } from "./StatusBadge";
 import { DeliverablePanel } from "./DeliverablePanel";
+import { StageActionButton } from "./StageActionButton";
 import { QualityPanel } from "./QualityPanel";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { ErrorState, InlineSpinner } from "./ui/States";
 import { ShieldIcon } from "./ui/icons";
 import { formatDateTime } from "../lib/format";
-import type { ReviewDecisionKind } from "../types/review";
+import { REVISION_AREAS, type ReviewDecisionKind, type RevisionArea } from "../types/review";
+import type { RevisionEntry } from "../types/project";
 import styles from "./ReviewPanel.module.css";
 
 interface Props {
@@ -31,6 +33,7 @@ interface Props {
 export function ReviewPanel({ videoId }: Props) {
   const queryClient = useQueryClient();
   const [notes, setNotes] = useState("");
+  const [revising, setRevising] = useState(false);
   const [notice, setNotice] = useState<{ kind: "conflict" | "error"; message: string } | null>(null);
 
   const projectQuery = useQuery({
@@ -48,10 +51,10 @@ export function ReviewPanel({ videoId }: Props) {
   });
 
   const mutation = useMutation({
-    mutationFn: (decision: ReviewDecisionKind) => {
+    mutationFn: ({ decision, note }: { decision: ReviewDecisionKind; note?: string }) => {
       const digest = projectQuery.data?.status?.gate_digest;
       if (!digest) throw new Error("No gate_digest available for this project yet.");
-      return recordReviewDecision(videoId, decision, notes, digest);
+      return recordReviewDecision(videoId, decision, note ?? notes, digest);
     },
     onSuccess: () => {
       setNotice(null);
@@ -81,6 +84,30 @@ export function ReviewPanel({ videoId }: Props) {
     },
   });
 
+  const recheck = useMutation({
+    mutationFn: () => reevaluateGate(videoId),
+    onSuccess: () => {
+      setNotice(null);
+      queryClient.invalidateQueries({ queryKey: ["project", videoId] });
+      queryClient.invalidateQueries({ queryKey: ["project-status", videoId] });
+    },
+  });
+
+  // A verdict recorded against files that have since changed (a grade, a
+  // re-run stage) would otherwise leave every decision disabled until the
+  // reviewer found "Re-check". Re-evaluating grants nothing, so it happens
+  // on its own, once per cut.
+  const autoChecked = useRef<string | null>(null);
+  const digestState = statusQuery.data?.digest_state;
+  const verdict = statusQuery.data?.verdict;
+  useEffect(() => {
+    if (!digestState || digestState === "MATCHES" || verdict === "NOT_RENDERED") return;
+    const key = `${videoId}:${projectQuery.data?.status?.gate_digest ?? "none"}`;
+    if (autoChecked.current === key || recheck.isPending) return;
+    autoChecked.current = key;
+    recheck.mutate();
+  }, [digestState, verdict, videoId, projectQuery.data?.status?.gate_digest, recheck]);
+
   if (projectQuery.isLoading || statusQuery.isLoading) return <InlineSpinner label="Loading review state…" />;
   if (projectQuery.isError) {
     return (
@@ -104,21 +131,50 @@ export function ReviewPanel({ videoId }: Props) {
   }
 
   const status = statusQuery.data!;
+  const project = projectQuery.data;
   const digestFresh = status.digest_state === "MATCHES";
   const decisionsDisabled = !digestFresh || mutation.isPending;
   let disabledReason: string | undefined;
   if (!digestFresh) {
     disabledReason =
-      "The recorded gate_digest is " +
-      (status.digest_state === "ABSENT" ? "absent" : "stale") +
-      " — re-run this project so the gate is evaluated against its current state.";
+      status.digest_state === "ABSENT"
+        ? "This cut has no recorded gate verdict yet - re-check it before deciding."
+        : "Something the gate reads changed since this verdict was recorded - re-check it before deciding.";
   }
   const approveBlocked = decisionsDisabled || status.blocking.length > 0;
+  const revisions = project?.revisions ?? [];
+  const approved = project?.publish?.approved_by_human === true;
+
+  if (status.verdict === "NOT_RENDERED") {
+    const pending = revisions[revisions.length - 1];
+    const inProgress = pending && pending.state === "PENDING";
+    const stopped = pending && pending.state === "FAILED";
+    return (
+      <div className={styles.panel}>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>
+            {inProgress ? `Revision ${pending.number} is being made` : stopped ? `Revision ${pending.number} stopped` : "Nothing to review yet"}
+          </h3>
+          <p className={styles.lede}>
+            {inProgress
+              ? `Redoing ${describeAreas(pending.areas)} from your notes; everything else is reused. The new cut comes back here for your decision.`
+              : stopped
+                ? "Something stopped the new cut before it was rendered. Your notes are kept - Produce picks the revision up where it stopped."
+                : "Produce the film first - review starts once there is a cut to watch."}
+          </p>
+          {stopped && (
+            <StageActionButton videoId={videoId} stage="produce" label={`Resume revision ${pending.number}`} size="md" />
+          )}
+        </section>
+        <RevisionHistory revisions={revisions} videoId={videoId} />
+      </div>
+    );
+  }
 
   return (
     <div className={styles.panel}>
       <section className={styles.section}>
-        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>1</span> Media &amp; evidence</h3>
+        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>1</span> Watch it</h3>
         <DeliverablePanel videoId={videoId} compact />
         <details className={styles.quality} open={status.quality?.verdict === "DEFECT" || status.quality?.verdict === "REVIEW"}>
           <summary>Perceptual quality evidence</summary>
@@ -126,27 +182,34 @@ export function ReviewPanel({ videoId }: Props) {
         </details>
       </section>
 
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>2</span> Visual grade</h3>
-        <VisualGradeControl videoId={videoId} />
-      </section>
+      <div className={styles.grades}>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}><span className={styles.stepNo}>2</span> The pictures</h3>
+          <VisualGradeControl videoId={videoId} />
+        </section>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}><span className={styles.stepNo}>3</span> The sound</h3>
+          <AudioGradeControl videoId={videoId} />
+        </section>
+      </div>
 
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>3</span> Audio grade</h3>
-        <AudioGradeControl videoId={videoId} />
-      </section>
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>4</span> Decision</h3>
+      <section className={`${styles.section} ${styles.decision}`}>
+        <h3 className={styles.sectionTitle}><span className={styles.stepNo}>4</span> Your decision</h3>
         <div className={styles.verdictRow}>
-          <StatusBadge status={status.verdict} />
-          {status.stale && <span className={styles.staleNote}>stale — recorded as {status.recorded}</span>}
-          {digestFresh ? (
-            <span className={styles.digestOk}>gate digest matches the current disk state</span>
-          ) : (
-            <span className={styles.staleNote}>{disabledReason}</span>
-          )}
+          {approved ? <StatusBadge status="APPROVED" /> : <StatusBadge status={status.verdict} />}
+          {status.stale && <span className={styles.staleNote}>recorded as {status.recorded}</span>}
+          {digestFresh && <span className={styles.digestOk}>checked against the current files</span>}
         </div>
+
+        {!digestFresh && (
+          <div className={styles.recheck}>
+            <span>{disabledReason}</span>
+            <Button size="sm" onClick={() => recheck.mutate()} disabled={recheck.isPending}>
+              {recheck.isPending ? "Re-checking…" : "Re-check now"}
+            </Button>
+            {recheck.isError && <span className={styles.noticeError}>{(recheck.error as Error).message}</span>}
+          </div>
+        )}
 
         {status.blocking.length > 0 && (
           <ul className={styles.blockingList}>
@@ -156,28 +219,53 @@ export function ReviewPanel({ videoId }: Props) {
           </ul>
         )}
 
-        <textarea
-          className={styles.notes}
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Notes (optional)"
-          rows={2}
-          aria-label="Review notes"
-        />
-
-        <div className={styles.actions} title={disabledReason}>
-          <Button
-            variant="success"
-            onClick={() => mutation.mutate("approved")}
-            disabled={approveBlocked}
-            title={status.blocking.length > 0 ? "Cannot approve while blockers remain" : disabledReason}
-          >
-            Approve
-          </Button>
-          <Button variant="danger" onClick={() => mutation.mutate("rejected")} disabled={decisionsDisabled}>
-            Reject
-          </Button>
-        </div>
+        {!revising ? (
+          <>
+            <textarea
+              className={styles.notes}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Notes for the record (optional)"
+              rows={2}
+              aria-label="Review notes"
+            />
+            <div className={styles.actions} title={disabledReason}>
+              <Button
+                variant="primary"
+                onClick={() => mutation.mutate({ decision: "approved" })}
+                disabled={approveBlocked}
+                title={status.blocking.length > 0 ? "Settle what's listed above before approving" : disabledReason}
+              >
+                Approve
+              </Button>
+              <Button variant="secondary" onClick={() => setRevising(true)} disabled={decisionsDisabled}
+                      title="Reject this cut and have a better one made from your notes">
+                Reject &amp; revise
+              </Button>
+            </div>
+            <p className={styles.decisionHint}>
+              Rejecting never leaves the film stuck: your notes start a new cut that comes back here for approval.
+            </p>
+          </>
+        ) : (
+          <RevisionForm
+            videoId={videoId}
+            digest={project?.status?.gate_digest ?? null}
+            disabled={decisionsDisabled}
+            onRejectOnly={(feedback) => {
+              setRevising(false);
+              mutation.mutate({ decision: "rejected", note: feedback });
+            }}
+            onCancel={() => setRevising(false)}
+            onStarted={() => {
+              setRevising(false);
+              for (const key of ["review-decisions", "project", "project-status", "project-assets", "pipeline-runs"]) {
+                queryClient.invalidateQueries({ queryKey: [key, videoId] });
+              }
+              queryClient.invalidateQueries({ queryKey: ["projects"] });
+            }}
+          />
+        )}
 
         {notice && (
           <p role="alert" className={notice.kind === "conflict" ? styles.noticeConflict : styles.noticeError}>
@@ -185,6 +273,8 @@ export function ReviewPanel({ videoId }: Props) {
           </p>
         )}
       </section>
+
+      <RevisionHistory revisions={revisions} videoId={videoId} />
 
       <section className={styles.section}>
         <h3 className={styles.historyTitle}>Decision history</h3>
@@ -216,6 +306,145 @@ export function ReviewPanel({ videoId }: Props) {
         )}
       </section>
     </div>
+  );
+}
+
+// "Not yet - here is what to change." The feedback goes to the creative
+// stages verbatim; the areas say what the next pass redoes. Everything not
+// named is reused, so a note about the music does not cost new pictures.
+function RevisionForm({
+  videoId, digest, disabled, onCancel, onStarted, onRejectOnly,
+}: {
+  videoId: string;
+  digest: string | null;
+  disabled: boolean;
+  onCancel: () => void;
+  onStarted: () => void;
+  /** Record the rejection with these notes and start nothing. */
+  onRejectOnly: (feedback: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [feedback, setFeedback] = useState("");
+  const [areas, setAreas] = useState<RevisionArea[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const start = useMutation({
+    mutationFn: () => {
+      if (!digest) throw new Error("This cut has no recorded gate verdict yet - re-check it first.");
+      return startRevision(videoId, feedback.trim(), areas, digest);
+    },
+    onSuccess: (result) => {
+      if (result.run_error) setError(`Revision recorded, but it could not start yet: ${result.run_error}. Use Produce to resume it.`);
+      onStarted();
+    },
+    onError: (e: unknown) => {
+      setError(e instanceof Error ? e.message : "Could not start the revision.");
+      // The rejection may have been recorded even if starting the run was
+      // not: show the production as it now is.
+      queryClient.invalidateQueries({ queryKey: ["project", videoId] });
+    },
+  });
+  const toggle = (id: RevisionArea) =>
+    setAreas((current) => (current.includes(id) ? current.filter((a) => a !== id) : [...current, id]));
+  const ready = feedback.trim().length > 3;
+
+  return (
+    <form
+      className={styles.revisionForm}
+      onSubmit={(e) => {
+        e.preventDefault();
+        setError(null);
+        start.mutate();
+      }}
+    >
+      <label className={styles.revisionLabel} htmlFor="revision-feedback">What should change?</label>
+      <textarea
+        id="revision-feedback"
+        className={styles.notes}
+        value={feedback}
+        onChange={(e) => setFeedback(e.target.value)}
+        placeholder="e.g. The rain is too loud against the pads, and the colours feel harsh after the first ten minutes - warmer, darker, slower."
+        rows={4}
+        required
+        autoFocus
+      />
+      <fieldset className={styles.areas}>
+        <legend className={styles.revisionLabel}>
+          Redo <span className={styles.optional}>- optional; leave it to Content Machine and it decides from your notes</span>
+        </legend>
+        {REVISION_AREAS.map((area) => (
+          <button
+            key={area.id}
+            type="button"
+            className={`${styles.area} ${areas.includes(area.id) ? styles.areaOn : ""}`}
+            aria-pressed={areas.includes(area.id)}
+            onClick={() => toggle(area.id)}
+          >
+            <span className={styles.areaName}>{area.label}</span>
+            <span className={styles.areaHint}>{area.hint}</span>
+          </button>
+        ))}
+      </fieldset>
+      <p className={styles.revisionNote}>
+        This cut is kept under the revision history. Anything you don't tick is reused, and the new cut comes back here for review.
+      </p>
+      <div className={styles.actions}>
+        <Button type="submit" variant="primary" disabled={!ready || disabled || start.isPending}>
+          {start.isPending ? "Starting revision…" : areas.length ? "Reject & make a new cut" : "Reject & let Content Machine revise"}
+        </Button>
+        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+        <button
+          type="button"
+          className={styles.rejectOnly}
+          onClick={() => onRejectOnly(feedback.trim())}
+          disabled={disabled || start.isPending}
+          title="Record the rejection and stop here; you can still delete or archive the production"
+        >
+          Reject without a new cut
+        </button>
+      </div>
+      {error && <p role="alert" className={styles.noticeError}>{error}</p>}
+    </form>
+  );
+}
+
+function describeAreas(areas: string[]): string {
+  return areas.map((a) => (REVISION_AREAS.find((x) => x.id === a)?.label ?? a).toLowerCase()).join(", ");
+}
+
+function RevisionHistory({ revisions, videoId }: { revisions: RevisionEntry[]; videoId: string }) {
+  if (revisions.length === 0) return null;
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.historyTitle}>Revisions</h3>
+      <ol className={styles.revisionList}>
+        {[...revisions].reverse().map((r) => (
+          <li key={r.number} className={styles.revisionItem}>
+            <span className={styles.revisionNo}>{r.number}</span>
+            <div className={styles.revisionBody}>
+              <div className={styles.revisionMeta}>
+                <Badge tone={r.state === "RENDERED" ? "success" : r.state === "FAILED" ? "danger" : "accent"}>
+                  {r.state === "RENDERED" ? "new cut ready" : r.state === "FAILED" ? "stopped" : "in progress"}
+                </Badge>
+                <span>{r.reviewer} · {formatDateTime(r.utc)}</span>
+              </div>
+              <p className={styles.historyNotes}>“{r.feedback}”</p>
+              <p className={styles.revisionAreas}>
+                Redo: {describeAreas(r.areas)}
+                {r.areas_inferred && <span className={styles.inferred}> (chosen from your notes)</span>}
+                {r.invalidated.includes(`output/${videoId}.mp4`) && r.archived_to && (
+                  <>
+                    {" · "}
+                    <a href={fileUrl(videoId, `${r.archived_to}/output/${videoId}.mp4`)} target="_blank" rel="noreferrer">
+                      watch the cut it replaced
+                    </a>
+                  </>
+                )}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

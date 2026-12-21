@@ -114,12 +114,22 @@ HEARTBEAT_STATUS_KEYS = frozenset({
     "vram_free_mb", "checkpoints", "model", "workflow", "agent_version",
     "current_job", "host", "detail", "vision", "media_sync", "media_detail"})
 
+# Capabilities whose presence in the registry is only a statement of intent,
+# and which the worker's own recent heartbeat has to affirm before work is
+# handed over. Enrolment says what a machine is *for*; only a fresh status
+# report says whether it can do it *now* - a workstation whose ComfyUI died
+# two hours ago still has "comfyui" in its registry record. Capabilities
+# absent from this map (a model family like "sd15") are not probeable, so
+# enrolment is all there is to go on.
+VERIFIABLE_CAPABILITIES = {"comfyui": "comfyui_reachable"}
+
 # Readiness of depicted imagery through the remote GPU, derived on every
 # read from the registry and the queue - never stored, like worker state.
 GPU_NO_WORKER = "no_worker"
 GPU_OFFLINE = "worker_offline"
 GPU_STALE = "worker_stale"
 GPU_COMFYUI_UNAVAILABLE = "comfyui_unavailable"
+GPU_CAPABILITY_UNVERIFIED = "capability_unverified"
 GPU_MODEL_UNAVAILABLE = "model_unavailable"
 GPU_BUSY = "worker_busy"
 GPU_READY = "worker_ready"
@@ -336,17 +346,61 @@ def worker_state(record, now=None):
     return OFFLINE
 
 
+def capability_verified(record, capability, now=None):
+    """Does this worker's own recent report affirm one capability?
+
+    Three answers, and ``None`` is not a yes: True (it said so, recently),
+    False (it said its ComfyUI is not answering) and None (it has not said,
+    or what it said is older than the ONLINE window). Handing GPU work to a
+    machine on the strength of a status report from before its last reboot
+    is how a queued job burns an attempt against a dead renderer, so the
+    unknown answer is treated like a refusal everywhere work is assigned.
+
+    A capability nobody can probe is True whenever it is enrolled: there is
+    no report to be stale about.
+    """
+    key = VERIFIABLE_CAPABILITIES.get(capability)
+    if key is None:
+        return capability in (record.get("capabilities") or [])
+    status = record.get("status") or {}
+    if key not in status:
+        return None
+    # Records written before status carried its own timestamp fall back to
+    # the heartbeat that delivered it - the two were always written together.
+    reported = record.get("status_at_epoch") or record.get("last_heartbeat_epoch")
+    if not reported:
+        return None
+    age = (now if now is not None else time.time()) - reported
+    if age > online_seconds():
+        return None
+    return bool(status.get(key))
+
+
+def verified_for(record, capabilities, now=None):
+    """Whether every required capability is currently affirmed."""
+    return all(capability_verified(record, capability, now) is True
+               for capability in capabilities)
+
+
 def worker_view(record, now=None):
     now = now if now is not None else time.time()
     last = record.get("last_heartbeat_epoch")
+    reported = record.get("status_at_epoch") or last
     return {
         "worker_id": record["worker_id"],
         "state": worker_state(record, now),
         "capabilities": record.get("capabilities", []),
+        # What the machine itself currently affirms, per capability: true,
+        # false or null for "it has not said". Derived on read like state.
+        "verified_capabilities": {
+            capability: capability_verified(record, capability, now)
+            for capability in (record.get("capabilities") or [])},
         "revoked": bool(record.get("revoked")),
         "enrolled_at": record.get("enrolled_at"),
         "last_heartbeat_at": record.get("last_heartbeat_at"),
         "heartbeat_age_seconds": round(now - last, 1) if last else None,
+        "status_at": record.get("status_at"),
+        "status_age_seconds": round(now - reported, 1) if reported else None,
         "heartbeats": record.get("heartbeats", 0),
         "status": record.get("status") or {},
     }
@@ -406,6 +460,10 @@ def heartbeat(worker_id, status=None):
                                if k in HEARTBEAT_STATUS_KEYS}
             if "vision" in record["status"]:
                 record["status"]["vision"] = _vision_status(record["status"]["vision"])
+            # Stamped with the report, not with the beat: a heartbeat that
+            # carries no status must not make an older claim look fresh.
+            record["status_at"] = record["last_heartbeat_at"]
+            record["status_at_epoch"] = record["last_heartbeat_epoch"]
         _write_json(path, record)
     return record
 
@@ -521,7 +579,13 @@ def enqueue(request, out_dir, capabilities=("comfyui",), project_id=None,
 
 
 def capable_workers(job, workers=None, now=None):
-    """Workers that could run this job right now, best (freshest) first."""
+    """Workers that could run this job right now, best (freshest) first.
+
+    Three conditions, all fail-closed: enrolled for the work, alive by
+    heartbeat age, and currently affirming the capabilities the job needs.
+    The third is what keeps READY_TO_CLAIM honest - a workstation that is
+    powered on with its renderer down is not a worker this job can use.
+    """
     required = set(job.get("required_capabilities") or [])
     now = now if now is not None else time.time()
     matches = []
@@ -529,6 +593,8 @@ def capable_workers(job, workers=None, now=None):
         if worker_state(record, now) != ONLINE:
             continue
         if not required.issubset(set(record.get("capabilities") or [])):
+            continue
+        if not verified_for(record, required, now):
             continue
         matches.append(record)
     return matches
@@ -640,6 +706,7 @@ def depicted_readiness(now=None):
     it would use is installed', and from 'it is already rendering'. Nothing
     here is a quality claim; it says only whether work would start.
     """
+    recover_due(now)
     now = now if now is not None else time.time()
     views = [worker_view(r, now) for r in load_workers() if not r.get("revoked")]
     capable = [v for v in views if "comfyui" in (v.get("capabilities") or [])]
@@ -662,9 +729,18 @@ def depicted_readiness(now=None):
                                f"{_age(view.get('heartbeat_age_seconds') or 0)} ago; "
                                "it may be shutting down or the tunnel dropped")
         comfy = str(status.get("comfyui") or "")
-        if status.get("comfyui_reachable") is False or comfy.startswith("unavailable"):
+        verified = view.get("verified_capabilities", {}).get("comfyui")
+        if verified is False or comfy.startswith("unavailable"):
             return GPU_COMFYUI_UNAVAILABLE, (f"{view['worker_id']} is online but its ComfyUI "
                                              f"is not answering: {comfy or 'unreachable'}")
+        if verified is None:
+            # Beating but silent about the renderer, or the last report that
+            # mentioned it has aged out. "Nobody said" is not "it works".
+            age = view.get("status_age_seconds")
+            return GPU_CAPABILITY_UNVERIFIED, (
+                f"{view['worker_id']} is beating but has not confirmed ComfyUI"
+                + (f" for {_age(age)}" if age else "")
+                + "; work waits until it does")
         checkpoints = status.get("checkpoints") or []
         model = status.get("model")
         if checkpoints and model and model not in checkpoints:
@@ -680,7 +756,7 @@ def depicted_readiness(now=None):
         return GPU_READY, f"{view['worker_id']} is online with ComfyUI reachable"
 
     order = [GPU_READY, GPU_BUSY, GPU_MODEL_UNAVAILABLE, GPU_COMFYUI_UNAVAILABLE,
-             GPU_STALE, GPU_OFFLINE]
+             GPU_CAPABILITY_UNVERIFIED, GPU_STALE, GPU_OFFLINE]
     best = min((rank(v) + (v["worker_id"],) for v in capable),
                key=lambda item: order.index(item[0]))
     summary.update({"state": best[0], "detail": best[1], "worker_id": best[2]})
@@ -688,7 +764,12 @@ def depicted_readiness(now=None):
 
 
 def jobs_for_project(video_id, workers=None, now=None):
-    """Every remote job queued for one project, newest first."""
+    """Every remote job queued for one project, newest first.
+
+    Recovers abandoned work first, so a production whose render was dropped
+    does not read as in flight while the machine that dropped it is away.
+    """
+    recover_due(now)
     now = now if now is not None else time.time()
     workers = workers if workers is not None else load_workers()
     views = [job_view(j, workers, now) for j in load_jobs()
@@ -814,12 +895,41 @@ def _defer_or_fail(job, actor, detail, permanent=False):
     return job
 
 
+# When this process last reaped. In memory only - a restart simply reaps on
+# its first read, and nothing about recovery is ever persisted.
+_RECOVERED_AT = 0.0
+DEFAULT_RECOVER_SECONDS = 15.0
+
+
+def recover_due(now=None, force=False):
+    """Reap, but not more than once every WORKER_RECOVER_SECONDS.
+
+    The control plane reaps on every worker request, which is enough while
+    the workstation is dialling in - and nothing at all while it is off. A
+    job abandoned mid-render would then sit in CLAIMED for as long as the
+    machine stayed away, and the dashboard would keep calling it in flight.
+    So the read paths recover too: whoever looks next performs the recovery.
+
+    The throttle only keeps a dashboard that polls several panels a second
+    from taking the queue lock each time; it never skips work that is due,
+    because the next read past the interval does it.
+    """
+    global _RECOVERED_AT
+    now = now if now is not None else time.time()
+    interval = float(_env_number("WORKER_RECOVER_SECONDS", DEFAULT_RECOVER_SECONDS))
+    if not force and (now - _RECOVERED_AT) < interval:
+        return []
+    _RECOVERED_AT = now
+    return reap(now)
+
+
 def reap(now=None):
     """Return abandoned work to the queue and release finished backoffs.
 
-    Called at the top of every API request and available as a CLI command, so
-    recovery needs no background timer: the next thing that happens performs
-    it. Two duties, both about time passing rather than anything a worker did.
+    Called at the top of every API request, by the read paths through
+    ``recover_due()``, and available as a CLI command, so recovery needs no
+    background timer: the next thing that happens performs it. Two duties,
+    both about time passing rather than anything a worker did.
     """
     now = now if now is not None else time.time()
     actions = []
@@ -867,16 +977,27 @@ def claim(worker_id, now=None):
 
         eligible = []
         blocked = 0
+        unverified = 0
         for job in load_jobs():
             if job["state"] != QUEUED:
                 continue
             if (job.get("not_before_epoch") or 0) > now:
                 continue
-            if not set(job.get("required_capabilities") or []).issubset(capabilities):
+            required = set(job.get("required_capabilities") or [])
+            if not required.issubset(capabilities):
                 blocked += 1
+                continue
+            # The agent sends its status with the claim, so this reads what
+            # the machine says about itself right now. Refusing here rather
+            # than letting the render fail is what stops a workstation whose
+            # ComfyUI is down from spending the job's attempts.
+            if not verified_for(record, required, now):
+                unverified += 1
                 continue
             eligible.append(job)
         if not eligible:
+            if unverified:
+                return None, "NO_VERIFIED_CAPABILITY"
             return None, ("NO_CAPABLE_JOB" if blocked else "NO_JOB_READY")
 
         job = min(eligible, key=lambda j: j.get("created_at", ""))

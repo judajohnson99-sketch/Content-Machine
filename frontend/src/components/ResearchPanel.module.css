@@ -154,3 +154,16 @@
   color: var(--text-tertiary);
   font-size: var(--text-sm);
 }
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  overflow-wrap: anywhere;
+}

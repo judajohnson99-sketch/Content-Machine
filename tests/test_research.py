@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -253,6 +254,46 @@ class SearchCacheTest(ResearchFixture):
         self.assertTrue(results)
         _results, from_cache = research.cached_search(provider, "q", 5, force=True)
         self.assertFalse(from_cache)
+
+
+class ReferenceFallbackTest(ResearchFixture):
+    """With no web/YouTube provider answering, competitor questions are not
+    put to an encyclopedia; the brief's own subjects are looked up instead
+    and the findings say they are background only."""
+
+    def setUp(self):
+        super().setUp()
+        import provider_health
+        for name, value in (("STATE_DIR", self.tmp), ("HEALTH_PATH", self.tmp / "h.json"),
+                            ("SPEND_PATH", self.tmp / "s.jsonl")):
+            patcher = unittest.mock.patch.object(provider_health, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_reference_only_research_is_labelled_and_filed_as_background(self):
+        class Wiki(FakeSearchProvider):
+            name = "wikipedia"
+            asked = []
+
+            def search(self, query, max_results=5, exact_only=False):
+                Wiki.asked.append(query)
+                return [{"title": query.title(), "url": f"https://w.test/{query.replace(' ', '_')}",
+                         "snippet": f"{query.title()} is a subject described at enough length here."}]
+
+        class Down(FakeSearchProvider):
+            name = "anthropic"
+            paid = True
+
+        chain = subject_research.FallbackSearchProvider(
+            [Wiki(), Down(error=subject_research.SearchError("credit balance too low"))])
+        b = brief(likes=["rain sounds", "ambient music"])
+        artifact = research.research_project("vid-1", b, provider=chain)
+        self.assertTrue(artifact["reference_only"])
+        self.assertEqual({f["topic"] for f in artifact["findings"] if f["kind"] == "observation"},
+                         {"concept"})
+        self.assertIn("rain sounds", Wiki.asked)
+        self.assertFalse(any("youtube" in q for q in Wiki.asked),
+                         "competitor questions never go to the reference source")
 
 
 class FakeYouTube(research.YouTubeProvider):

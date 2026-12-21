@@ -116,7 +116,7 @@ export function GeneratePage() {
   return (
     <div>
       <PageHeader
-        backTo={{ to: "/", label: "Dashboard" }}
+        backTo={{ to: "/", label: "Studio" }}
         eyebrow="A space for visual ideas"
         title="Image Lab"
         description="Describe a scene. Explore the results. Make your favourite part of a film."
@@ -286,7 +286,7 @@ export function GeneratePage() {
           ) : focusJobs.length === 0 ? <p className={styles.emptyResults}>No images yet.</p> : <ul className={styles.progressResults}>{focusJobs.map((job) => <JobRow key={job.job_id} job={job} />)}</ul>}
           {allJobs.isError && <p role="alert">Could not load generation history. Refresh to retry.</p>}
           {selectedResult && <div className={styles.actions}><label className={styles.field}><span className={styles.label}>Use selected image in</span><select className={styles.select} aria-label="Target production" value={target} onChange={e => setTarget(e.target.value)}><option value="">Choose a production</option>{projects.data?.map(p => <option key={p.video_id} value={p.video_id}>{p.selected_title || p.video_id}</option>)}</select></label><Button variant="primary" disabled={!target || useResult.isPending} onClick={() => { const [jobId, index] = selectedResult.split(":"); useResult.mutate({ jobId, index: Number(index) }); }}>Use in production</Button>{!target && <span>Choose a production above.</span>}</div>}
-          {useResult.isSuccess && <p role="status">Image added. <Link to={`/projects/${target}?step=Media`}>Open production →</Link></p>}
+          {useResult.isSuccess && <p role="status">Image added. <Link to={`/projects/${target}?step=assets`}>Open production →</Link></p>}
           {useResult.isError && <p role="alert" className={styles.error}>{useResult.error.message}</p>}
           {saveMutation.isError && <p role="alert" className={styles.error}>Could not save this result: {(saveMutation.error as Error).message}</p>}
         </Card>

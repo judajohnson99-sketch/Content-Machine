@@ -35,3 +35,21 @@ def record_audio_grade(video_id, reviewer, production_grade, notes):
 def record_decision(video_id, reviewer, decision, notes, expected_digest):
     return project.record_review_decision(
         video_id, reviewer, decision, notes=notes, expected_digest=expected_digest)
+
+
+def start_revision(video_id, reviewer, feedback, areas, expected_digest):
+    return project.start_revision(
+        video_id, reviewer, feedback, areas, expected_digest=expected_digest)
+
+
+def list_revisions(video_id):
+    """metadata.json.revisions, or None if the project doesn't exist."""
+    pdir = project.project_dir(video_id)
+    meta_path = pdir / "metadata.json"
+    if not meta_path.is_file():
+        return None
+    return json.loads(meta_path.read_text()).get("revisions", [])
+
+
+def reevaluate_gate(video_id):
+    return project.reevaluate_gate(video_id)

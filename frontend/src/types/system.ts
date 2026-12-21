@@ -8,6 +8,7 @@ export type GpuState =
   | "worker_offline"
   | "worker_stale"
   | "comfyui_unavailable"
+  | "capability_unverified"
   | "model_unavailable"
   | "worker_busy"
   | "worker_ready";
@@ -31,10 +32,16 @@ export interface WorkerView {
   worker_id: string;
   state: "ONLINE" | "STALE" | "OFFLINE";
   capabilities: string[];
+  // Per capability: true when the machine's own recent report affirms it,
+  // false when it denies it, null when it has not said. Null is not a yes -
+  // work waits for an affirmation.
+  verified_capabilities: Record<string, boolean | null>;
   revoked: boolean;
   enrolled_at: string | null;
   last_heartbeat_at: string | null;
   heartbeat_age_seconds: number | null;
+  status_at: string | null;
+  status_age_seconds: number | null;
   heartbeats: number;
   status: WorkerStatusReport;
 }
@@ -78,6 +85,20 @@ export interface HostReadiness {
   narration: NarrationReadiness;
   depicted_imagery: DepictedImagery;
   remote_gpu: RemoteGpuReadiness;
+  /** The cost-ordered research chain, cheapest first (absent on old servers). */
+  search_chain?: ProviderLink[];
+  llm?: { chain: ProviderLink[]; available: boolean };
+  spend?: { today_estimated_usd: number; daily_limit_usd: number; estimates: Record<string, number> };
+}
+
+// One provider in a fallback chain, as scripts.subject_research /
+// scripts.experiment report it. `detail` says why it would be skipped.
+export interface ProviderLink {
+  name: string;
+  configured: boolean;
+  paid: boolean;
+  ready: boolean;
+  detail: string | null;
 }
 
 export type GpuJobState =

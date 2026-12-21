@@ -212,3 +212,86 @@ class TestAudioGradeView:
         response = APIClient().post("/api/v1/projects/abc/audio-grade/",
                                     {"production_grade": True}, format="json")
         assert response.status_code == 403
+
+
+REVISION = {"number": 1, "utc": "2026-10-08T00:00:00Z", "reviewer": "owner@example.com",
+            "feedback": "too loud", "areas": ["audio"], "invalidated": [],
+            "archived_to": "revisions/01", "state": "PENDING"}
+
+
+@pytest.mark.django_db
+class TestRevisionView:
+    def test_unauthenticated_post_is_rejected(self):
+        response = APIClient().post("/api/v1/projects/abc/revisions/", {}, format="json")
+        assert response.status_code in (401, 403)
+
+    def test_rejects_with_notes_then_starts_produce(self, client):
+        with patch("apps.review.views.review_service.start_revision",
+                   return_value=REVISION) as start, \
+             patch("apps.review.views.pipeline_service.trigger_stage") as trigger:
+            trigger.return_value = (None, True)
+            response = client.post(
+                "/api/v1/projects/abc/revisions/",
+                {"feedback": "too loud", "areas": ["audio"], "expected_digest": "d1"},
+                format="json")
+        assert response.status_code == 201
+        # The reviewer is the session user, never the request body.
+        start.assert_called_once_with("abc", "owner@example.com", "too loud", ["audio"], "d1")
+        assert trigger.call_args[0][:2] == ("abc", "produce")
+        # PipelineRun.client_request_id is a UUID column: a non-UUID id was
+        # a 500 in the browser even though every mocked test passed.
+        assert isinstance(trigger.call_args[0][2], uuid.UUID)
+        assert response.json()["revision"]["number"] == 1
+
+    def test_no_areas_lets_the_domain_decide_from_the_notes(self, client):
+        with patch("apps.review.views.review_service.start_revision",
+                   return_value=REVISION) as start, \
+                patch("apps.review.views.pipeline_service.trigger_stage") as trigger:
+            trigger.return_value = (None, True)
+            response = client.post(
+                "/api/v1/projects/abc/revisions/",
+                {"feedback": "too loud", "expected_digest": "d1"}, format="json")
+        assert response.status_code == 201
+        assert start.call_args[0][3] == []
+
+    def test_feedback_is_required(self, client):
+        with patch("apps.review.views.review_service.start_revision") as start:
+            response = client.post(
+                "/api/v1/projects/abc/revisions/",
+                {"feedback": "", "areas": ["audio"], "expected_digest": "d1"}, format="json")
+        assert response.status_code == 400
+        start.assert_not_called()
+
+    def test_a_busy_project_still_records_the_revision(self, client):
+        with patch("apps.review.views.review_service.start_revision", return_value=REVISION), \
+             patch("apps.review.views.pipeline_service.trigger_stage",
+                   side_effect=project.ProjectBusyError("abc")):
+            response = client.post(
+                "/api/v1/projects/abc/revisions/",
+                {"feedback": "too loud", "areas": ["audio"], "expected_digest": "d1"},
+                format="json")
+        assert response.status_code == 201
+        assert response.json()["run"] is None
+        assert "in progress" in response.json()["run_error"]
+
+    def test_a_refused_revision_is_a_409(self, client):
+        with patch("apps.review.views.review_service.start_revision",
+                   side_effect=project.ReviewDecisionError("expected_digest is stale")), \
+             patch("apps.review.views.pipeline_service.trigger_stage") as trigger:
+            response = client.post(
+                "/api/v1/projects/abc/revisions/",
+                {"feedback": "too loud", "areas": ["audio"], "expected_digest": "d1"},
+                format="json")
+        assert response.status_code == 409
+        trigger.assert_not_called()
+
+
+@pytest.mark.django_db
+class TestGateView:
+    def test_reevaluates_and_returns_the_status_report(self, client):
+        report = {"video_id": "abc", "recorded": "NEEDS_ATTENTION", "verdict": "NEEDS_ATTENTION",
+                  "blocking": ["x"], "stale": False, "digest_state": "MATCHES"}
+        with patch("apps.review.views.review_service.reevaluate_gate", return_value=report):
+            response = client.post("/api/v1/projects/abc/gate/", {}, format="json")
+        assert response.status_code == 200
+        assert response.json()["digest_state"] == "MATCHES"
