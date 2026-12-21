@@ -44,3 +44,11 @@ no remote fetches, credentials or install hooks).
 Validate: `for d in .claude/skills/*/; do python3 .claude/skills/skill-creator/scripts/quick_validate.py "$d"; done`.
 Refresh a vendored skill by diffing upstream against the copy, reviewing, and
 updating the commit column. Add new skills through `skill-discovery`.
+
+## Foundation additions (2026-11-03)
+
+| Skill | Source | Commit | Licence | Local patch |
+|---|---|---|---|---|
+| obsidian-markdown | kepano/obsidian-skills `skills/obsidian-markdown` | 3ccff53 | MIT (`LICENSE` included) | none (verbatim, incl. `references/`) |
+
+Instructions only: no scripts, no network, no install steps. Intended use: notes in `knowledge/` (wikilinks, callouts, properties, embeds), alongside `.claude/rules/knowledge-linking.md`. Not vendored from the same repo: `obsidian-cli` (needs the Obsidian desktop CLI), `defuddle` and `knap` (need global npm installs), `obsidian-bases` and `json-canvas` (the vault has no `.base` or `.canvas` files; add if that changes). The vault itself was not touched. Validated with `quick_validate.py`.
