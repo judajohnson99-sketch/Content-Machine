@@ -50,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import research as research_mod  # noqa: E402
+import youtube_guard  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 log = logging.getLogger("youtube_intel")
@@ -212,6 +213,7 @@ def _comment_texts(yt, video_id, force):
 # --------------------------------------------------------------------------
 
 def _fetch(url, limit=THUMBNAIL_MAX_BYTES, timeout=10):
+    youtube_guard.refuse(IntelError)
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "content-machine/1.0"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -738,6 +740,8 @@ def analyze(video_id, brief, concept=None, yt=None, force=False, target_seconds=
     Raises IntelError when YouTube is not configured or the sample is too
     small to say anything; the caller records that visibly.
     """
+    if yt is None:
+        youtube_guard.refuse(IntelError)
     if not force:
         cached = load_intel(video_id)
         if (cached is not None and cached.get("niche") == (brief or {}).get("niche")
@@ -813,6 +817,8 @@ def analyze_reference(video_id, url, yt=None, force=False):
     most viewed uploads. Added to the production's intelligence under
     ``references`` and returned on its own.
     """
+    if yt is None:
+        youtube_guard.refuse(IntelError)
     yt = yt if yt is not None else research_mod.YouTubeProvider()
     if not yt.configured():
         raise IntelError("YOUTUBE_API_KEY is not set; a YouTube link cannot be studied")
@@ -901,8 +907,8 @@ def enabled():
 def unavailable_reason():
     if os.environ.get("TEST_MODE") == "1":
         return "TEST_MODE: no live YouTube calls"
-    if os.environ.get("CM_YOUTUBE_INTEL", "").strip() == "0":
-        return "turned off (CM_YOUTUBE_INTEL=0)"
+    if youtube_guard.disabled_reason():
+        return youtube_guard.disabled_reason()
     if not research_mod.YouTubeProvider().configured():
         return "YOUTUBE_API_KEY is not set; add the free YouTube Data API key"
     return None

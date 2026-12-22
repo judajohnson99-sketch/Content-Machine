@@ -53,6 +53,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import youtube_guard  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 log = logging.getLogger("subject_research")
 
@@ -272,12 +275,13 @@ class YouTubeSearchProvider(SearchProvider):
     name = "youtube"
 
     def configured(self):
-        return bool(_env("YOUTUBE_API_KEY"))
+        return youtube_guard.disabled_reason() is None and bool(_env("YOUTUBE_API_KEY"))
 
     def setup_hint(self):
-        return "set YOUTUBE_API_KEY (Google Cloud console, YouTube Data API v3, free quota)"
+        return youtube_guard.disabled_reason() or "set YOUTUBE_API_KEY (Google Cloud console, YouTube Data API v3, free quota)"
 
     def search(self, query, max_results=DEFAULT_MAX_RESULTS):
+        youtube_guard.refuse(SearchError)
         import urllib.parse
         q = re.sub(r"\byoutube\b", "", query, flags=re.I).strip()
         payload = _http_json(

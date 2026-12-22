@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import subject_research  # noqa: E402 - reuses its SearchProvider seam rather than a second one
+import youtube_guard  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 log = logging.getLogger("research")
@@ -277,7 +278,8 @@ class YouTubeProvider(ResearchProvider):
     hold (see ``PROTECTED_FIELDS``). Verbatim titles and per-video URLs are
     never carried, so ``source`` names the query, not a creator's video.
 
-    Inert without ``YOUTUBE_API_KEY``: it says so rather than failing deep
+    Disabled by ``youtube_guard`` whatever the environment says, and inert
+    without ``YOUTUBE_API_KEY``: it says so rather than failing deep
     in a pipeline, and never falls back to a different provider's data.
     """
 
@@ -302,9 +304,11 @@ class YouTubeProvider(ResearchProvider):
         return params
 
     def configured(self):
-        return bool(self.api_key)
+        return youtube_guard.disabled_reason() is None and bool(self.api_key)
 
     def detail(self):
+        if youtube_guard.disabled_reason():
+            return youtube_guard.disabled_reason()
         if not self.api_key:
             return "YOUTUBE_API_KEY unset; live format research unavailable"
         if self.api_key == self.proxy_sentinel:
@@ -313,6 +317,7 @@ class YouTubeProvider(ResearchProvider):
 
     def _get(self, endpoint, params):
         """The one network-touching step, isolated so tests replace it."""
+        youtube_guard.refuse(ResearchError)
         import urllib.error
         import urllib.parse
         import urllib.request
@@ -367,8 +372,8 @@ class YouTubeProvider(ResearchProvider):
         """
         if not self.configured():
             raise ResearchError(
-                "youtube provider is not configured (YOUTUBE_API_KEY unset). "
-                "Use --provider local, or supply a key. No request was made.")
+                f"youtube provider is not available ({self.detail()}). "
+                "Use --provider local. No request was made.")
         search_query = query or niche.replace("_", " ")
         video_ids = self.search_video_ids(search_query, limit=min(int(limit), 50))
         observations = []

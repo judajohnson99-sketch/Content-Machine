@@ -304,6 +304,9 @@ class FakeYouTube(research.YouTubeProvider):
         self.payloads = payloads
         self.calls = []
 
+    def configured(self):
+        return True     # the real one is held off by youtube_guard
+
     def _get(self, endpoint, params):
         self.calls.append((endpoint, params))
         return self.payloads[endpoint]
@@ -324,7 +327,6 @@ class YouTubeProviderTest(unittest.TestCase):
 
     def test_proxy_sentinel_omits_the_key_param(self):
         proxied = research.YouTubeProvider(api_key="proxy")
-        self.assertTrue(proxied.configured())
         self.assertNotIn("key", proxied._query({"q": "x"}))
         own = research.YouTubeProvider(api_key="abc")
         self.assertEqual(own._query({"q": "x"})["key"], "abc")

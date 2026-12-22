@@ -1077,7 +1077,8 @@ disk, never from a separate progress record.
   (`reevaluate_gate()`, also `POST .../gate/`), so a grade no longer leaves
   every decision refused as "stale" until a re-render.
 - Research is a cost-ordered chain (`SEARCH_PROVIDER`, see `.env.example`):
-  SearXNG, Brave and the YouTube Data API first (free), keyless Wikipedia as
+  SearXNG and Brave first (free; the YouTube Data API is disabled in code by
+  `scripts/youtube_guard.py`, and no setting enables it), keyless Wikipedia as
   background reference only, then any explicitly named paid provider last.
   Failing providers cool down (`.runtime/provider_health.json`); paid calls
   are estimated into `.runtime/provider_spend.jsonl` and refused past

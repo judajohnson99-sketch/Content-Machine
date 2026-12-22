@@ -1580,7 +1580,7 @@ def _research_setup_hint():
     if ready:
         return f"Sources available now: {', '.join(ready)}; retry, or ask a narrower question."
     return ("No research source is available: set SEARCH_PROVIDER=auto with a free "
-            "YOUTUBE_API_KEY or BRAVE_API_KEY (or SEARXNG_URL), then run research again.")
+            "BRAVE_API_KEY (or SEARXNG_URL), then run research again.")
 
 
 def _explicitly_requested_research(brief):
