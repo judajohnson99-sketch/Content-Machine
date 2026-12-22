@@ -24,7 +24,7 @@ Measured and metadata patterns become observations and inferred ones interpretat
 
 It runs beside the [[Research Is a Cost-Ordered Provider Chain|web chain]] on the free quota (~310 of 10,000 units per run, cached a day across projects), and records `status.youtube_intelligence` either way. If web search fails but intelligence succeeds, research succeeds on intelligence alone; an explicitly named seed in the [[Research Brief Is the Projects Creative Input|brief]] still fails the stage if it cannot be studied. A pasted YouTube link in "Ask research" is studied the same way.
 
-Why the length band and viewer queries matter: the first live run on a Dreamdrip production searched the niche key "adult sleep" and compared a 30-minute ambient film with 30-second Shorts about sleep deprivation. Viewer phrases ("psychedelic ambient music for sleep") plus `videoDuration=long` produced genuinely competing long-form videos.
+Why the length band and viewer queries matter: a search built from the internal niche key, with no length limit, can return videos that do not compete with the production at all. Phrases a viewer would type, plus a `videoDuration` band that matches the planned length, keep the comparison to videos a viewer might choose instead.
 
 ## Evidence
 
